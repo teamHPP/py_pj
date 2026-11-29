@@ -13,7 +13,8 @@ from moim.common.money import check_weights, split
 from moim.common.ledger import insert
 from moim.common.queries import expense_shares, expenses_in, is_locked, member_shares
 from moim.common.store import EMPTY, Store
-from moim.features.settle import balance_sum, balances, lock_period, minimal_transfers
+from moim.features.settle import (add_recurring, balance_sum, balances, lock_period, minimal_transfers,
+                                  record_transfer, run_recurring)
 
 KIM, LEE, PARK = NAMES
 
@@ -590,6 +591,30 @@ class SettleCommandTest(StoreCase):
         self.assertFalse(changed)
         self.assertIn("보낼 송금이 없습니다", text)
 
+    def test_recurring_commands(self):
+        changed, text = self.run_cmd(["settle", "recur-add", "31", KIM, "60,000", f"{KIM};{LEE}",
+                                      "--start", "2026-11", "--memo", "정기 대관료"])
+        self.assertTrue(changed)
+        self.assertIn("반복 지출 1번을 등록했습니다: 매월 31일", text)
+        changed, text = self.run_cmd(["settle", "recur-run", "--until", "2026-12-31"])
+        self.assertTrue(changed)
+        self.assertEqual(text.splitlines(), [f"1번 2026-11-30 {KIM} 60,000원 정기 대관료",
+                                             f"2번 2026-12-31 {KIM} 60,000원 정기 대관료"])
+        changed, text = self.run_cmd(["settle", "recur-run", "--until", "2026-12-31"])
+        self.assertFalse(changed)    # 이미 만든 달은 다시 만들지 않아 저장할 것 없음
+        self.assertIn("새로 만든 반복 지출이 없습니다", text)
+        text.encode("cp949")
+
+    def test_pay_command(self):
+        self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
+                                            "members": list(NAMES), "deleted": False})
+        changed, text = self.run_cmd(["settle", "pay", "2026-11-20", LEE, KIM, "3,000"])
+        self.assertTrue(changed)    # transfers 가 바뀌었으므로 저장
+        self.assertEqual(text, f"송금을 기록했습니다: 2026-11-20 {LEE} -> {KIM} 3,000원")
+        text.encode("cp949")
+        changed, text = self.run_cmd(["settle", "transfers", "--month", "2026-11"])
+        self.assertEqual(text, f"{PARK} -> {KIM} 3,000원")   # 남은 송금만
+
     def test_lock_command_saves_period(self):
         self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
                                             "members": list(NAMES), "deleted": False})
@@ -726,6 +751,134 @@ class MinimalTransfersTest(StoreCase):
         for bad in (None, [], {"A": 5}, {"A": {}}, {"A": {"balance": 1.5}}, {"A": {"balance": True}}):
             with self.subTest(rows=bad), self.assertRaises(ValueError):
                 minimal_transfers(bad)
+
+
+class RecurringTest(StoreCase):
+    """반복 지출: 매월 같은 날 생성, 그달에 없는 날은 말일, 이미 만든 달은 다시 만들지 않음."""
+
+    def add(self, day=31, start="2026-11", **kw):
+        args = {"payer": KIM, "amount": 60000, "members": list(NAMES), "memo": "정기 대관료"}
+        args.update(kw)
+        return add_recurring(self.store, day, args["payer"], args["amount"], args["members"], args["memo"], start)
+
+    def test_add_saves_setting_only(self):
+        r = self.add(amount="60,000", start="2026-1")
+        self.assertEqual(r, {"id": 1, "day": 31, "payer": KIM, "amount": 60000, "members": list(NAMES),
+                             "memo": "정기 대관료", "weights": None, "start_month": "2026-01", "last_month": None})
+        self.assertEqual(self.store.data["recurring"], [r])
+        self.assertEqual(self.store.data["expenses"], [])          # 등록만 하고 지출은 만들지 않음
+        self.assertEqual(self.add(day=5)["id"], 2)                 # 기존 최댓값 + 1
+
+    def test_add_bad_input_changes_nothing(self):
+        bad = [dict(day=0), dict(day=32), dict(day=True), dict(amount=0), dict(amount="abc"),
+               dict(members=[]), dict(members=[KIM, KIM]), dict(payer="없는사람"), dict(members=[KIM, "없는사람"]),
+               dict(start="2026-13"), dict(memo=None)]
+        for kw in bad:
+            with self.subTest(**{k: repr(v) for k, v in kw.items()}), self.assertRaises(ValueError):
+                self.add(**kw)
+        self.assertEqual(self.store.data["recurring"], [])
+
+    def test_last_day_of_month(self):
+        self.add(day=31, start="2027-01")
+        made = run_recurring(self.store, "2027-04-30")
+        self.assertEqual([e["date"] for e in made], ["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30"])
+
+    def test_leap_year_february(self):
+        self.add(day=30, start="2028-02", members=[KIM])
+        self.assertEqual([e["date"] for e in run_recurring(self.store, "2028-02-29")], ["2028-02-29"])
+
+    def test_expense_fields_and_history(self):
+        r = self.add(day=15)
+        (e,) = run_recurring(self.store, "2026-11-30")
+        self.assertEqual((e["date"], e["payer"], e["amount"], e["members"], e["memo"], e["recurring_id"]),
+                         ("2026-11-15", KIM, 60000, list(NAMES), "정기 대관료", r["id"]))
+        self.assertEqual(self.store.data["history"][-1]["action"], "recurring")
+        self.assertEqual(self.store.data["recurring"][0]["last_month"], "2026-11")
+        self.assertEqual(balances(self.store, "2026-11-01", "2026-11-30")[KIM]["paid"], 60000)
+
+    def test_never_makes_same_month_twice(self):
+        self.add(day=10)
+        self.assertEqual(len(run_recurring(self.store, "2026-12-31")), 2)
+        self.assertEqual(run_recurring(self.store, "2026-12-31"), [])
+        self.assertEqual([e["date"] for e in run_recurring(self.store, "2027-01-31")], ["2027-01-10"])
+        self.assertEqual(len(self.store.data["expenses"]), 3)
+
+    def test_day_after_until_waits(self):
+        self.add(day=25)
+        self.assertEqual(run_recurring(self.store, "2026-11-24"), [])     # 아직 25일이 안 됨
+        self.assertEqual([e["date"] for e in run_recurring(self.store, "2026-11-25")], ["2026-11-25"])
+
+    def test_start_month_after_until_makes_nothing(self):
+        self.add(start="2027-03")
+        self.assertEqual(run_recurring(self.store, "2026-12-31"), [])
+        self.assertIsNone(self.store.data["recurring"][0]["last_month"])
+
+    def test_made_in_date_order(self):
+        self.add(day=20)
+        self.add(day=5, payer=LEE)
+        made = run_recurring(self.store, "2026-12-31")
+        self.assertEqual([(e["date"], e["recurring_id"]) for e in made],
+                         [("2026-11-05", 2), ("2026-11-20", 1), ("2026-12-05", 2), ("2026-12-20", 1)])
+
+    def test_locked_month_rolls_back_everything(self):
+        self.add(day=10, start="2026-10")
+        self.store.data["locks"] = [{"start": "2026-11-01", "end": "2026-11-30"}]
+        before = copy.deepcopy(self.store.data)
+        with self.assertRaises(ValueError) as cm:
+            run_recurring(self.store, "2026-12-31")
+        self.assertIn("2026-11-10", str(cm.exception))
+        self.assertEqual(self.store.data, before)                 # 10월에 만든 것까지 되돌림
+
+
+class RecordTransferTest(StoreCase):
+    """record_transfer: 이미 보낸 송금 기록(부분 정산)."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
+                                            "members": list(NAMES), "deleted": False})
+
+    def test_records_and_returns_copy(self):
+        t = record_transfer(self.store, "2026-11-20", LEE, KIM, "3,000")
+        self.assertEqual(t, {"date": "2026-11-20", "from": LEE, "to": KIM, "amount": 3000})
+        self.assertEqual(self.store.data["transfers"], [t])
+        t["amount"] = 1
+        self.assertEqual(self.store.data["transfers"][0]["amount"], 3000)
+
+    def test_reflected_in_balances_and_transfers(self):
+        record_transfer(self.store, "2026-11-20", LEE, KIM, 3000)
+        rows = balances(self.store, "2026-11-01", "2026-11-30")
+        self.assertEqual((rows[LEE]["sent"], rows[LEE]["balance"]), (3000, 0))
+        self.assertEqual((rows[KIM]["received"], rows[KIM]["balance"]), (3000, 3000))
+        self.assertEqual(balance_sum(rows), 0)
+        self.assertEqual(minimal_transfers(rows), [(PARK, KIM, 3000)])
+
+    def test_partial_amount_and_date_objects(self):
+        t = record_transfer(self.store, dt.datetime(2026, 11, 20, 9, 30), PARK, KIM, 1000.4)   # 사사오입은 to_won
+        self.assertEqual((t["date"], t["amount"]), ("2026-11-20", 1000))
+        self.assertEqual(minimal_transfers(balances(self.store, "2026-11-01", "2026-11-30")),
+                         [(LEE, KIM, 3000), (PARK, KIM, 2000)])
+
+    def test_left_member_can_still_pay(self):
+        self.store.member(PARK)["left"] = "2026-11-15"
+        t = record_transfer(self.store, "2026-11-30", PARK, KIM, 3000)
+        self.assertEqual(t["from"], PARK)
+
+    def test_bad_input_changes_nothing(self):
+        cases = [("2026-11-31", LEE, KIM, 3000), ("", LEE, KIM, 3000), ("2026-11-20", "없는사람", KIM, 3000),
+                 ("2026-11-20", LEE, None, 3000), ("2026-11-20", KIM, KIM, 3000), ("2026-11-20", LEE, KIM, 0),
+                 ("2026-11-20", LEE, KIM, -5), ("2026-11-20", LEE, KIM, "abc"), ("2026-11-20", LEE, KIM, True)]
+        for args in cases:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                record_transfer(self.store, *args)
+        self.assertEqual(self.store.data["transfers"], [])
+
+    def test_locked_date_refused(self):
+        lock_period(self.store, "2026-11-01", "2026-11-30")
+        with self.assertRaises(ValueError):
+            record_transfer(self.store, "2026-11-30", LEE, KIM, 3000)
+        self.assertEqual(self.store.data["transfers"], [])
+        self.assertEqual(record_transfer(self.store, "2026-12-01", LEE, KIM, 3000)["date"], "2026-12-01")
 
 if __name__ == "__main__":
     unittest.main()

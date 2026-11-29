@@ -16,6 +16,7 @@
 """
 
 import copy
+from datetime import date as dt_date
 from ..common import dates, ledger, money
 from ..common.queries import expense_shares, expenses_in, is_locked, member_shares, person_paid
 
@@ -106,8 +107,35 @@ def minimal_transfers(rows):
 
 
 def record_transfer(store, date, frm, to, amount):
-    """이미 보낸 송금을 기록한다(부분 정산)."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """이미 보낸 송금을 기록한다(부분 정산).
+
+    store.data["transfers"] 끝에 {"date": YYYY-MM-DD, "from", "to", "amount": 원}을 더하고 그 복사본을 돌려준다.
+    기록한 송금은 balances 의 보낸·받은 송금에 반영되어 잔액이 줄고, minimal_transfers 목록도 그만큼 줄어든다.
+    보내는 사람과 받는 사람은 명부에 있는 서로 다른 사람이어야 한다(탈퇴한 사람도 남은 돈은 주고받을 수 있으므로
+    그날 회원인지는 보지 않는다). 금액은 1원 이상. 확정된 기간의 날짜는 정산 결과가 바뀌므로 거부한다(규약 6).
+    잘못된 입력은 ValueError 이고 자료를 바꾸지 않는다. 디스크 저장은 명령 쪽이 한다.
+    """
+    day = dates.fmt(date)
+    for name in (frm, to):
+        if not isinstance(name, str) or store.member(name) is None:
+            raise ValueError(f"명부에 없는 사람입니다: {name}")
+    if frm == to:
+        raise ValueError(f"보내는 사람과 받는 사람이 같습니다: {frm}")
+    try:
+        amt = money.to_won(amount)
+    except (ValueError, ArithmeticError):
+        raise ValueError(f"금액 형식이 잘못되었습니다: {amount}") from None
+    if amt < 1:
+        raise ValueError(f"송금 금액은 1원 이상이어야 합니다: {amt}")
+    if is_locked(store, day):
+        raise ValueError(f"확정된 기간의 날짜라 송금을 기록할 수 없습니다: {day}")
+    items = store.data.get("transfers", [])
+    if not isinstance(items, list):
+        raise ValueError("송금 기록(transfers)은 목록이어야 합니다")
+    item = {"date": day, "from": frm, "to": to, "amount": amt}
+    store.data["transfers"] = items
+    items.append(item)
+    return dict(item)
 
 
 def lock_period(store, start, end):
@@ -153,9 +181,74 @@ def compare(old_rows, new_rows):
 
 
 def add_recurring(store, day, payer, amount, members, memo, start_month):
-    raise NotImplementedError("이 함수를 구현한다")
+    """반복 지출을 등록한다. 지출은 만들지 않고 store.data["recurring"] 끝에 설정만 더한다.
+
+    day: 매월 1~31일(그달에 없는 날은 run_recurring 이 말일로 만든다), start_month: 첫 달 "YYYY-MM".
+    낸 사람·참여자는 명부에 있어야 하고(그날 회원인지는 지출을 만들 때 ledger.insert 가 본다), 금액은 1원 이상.
+    id 는 기존 반복 id 의 최댓값 + 1, last_month 는 None 으로 시작한다. 돌려주는 값: 더한 설정의 복사본.
+    잘못된 입력은 ValueError 이고 자료를 바꾸지 않는다.
+    """
+    if isinstance(day, bool) or not isinstance(day, int) or not 1 <= day <= 31:
+        raise ValueError(f"반복 날짜는 1~31 사이의 정수여야 합니다: {day!r}")
+    try:
+        amt = money.to_won(amount)
+    except (ValueError, ArithmeticError):
+        raise ValueError(f"금액 형식이 잘못되었습니다: {amount}") from None
+    if amt < 1:
+        raise ValueError(f"지출 금액은 1원 이상이어야 합니다: {amt}")
+    if not isinstance(members, (list, tuple)) or not members:
+        raise ValueError("참여자가 비어 있습니다")
+    if len(set(members)) != len(members):
+        raise ValueError("참여자가 중복되었습니다")
+    for name in [payer, *members]:
+        if not isinstance(name, str) or store.member(name) is None:
+            raise ValueError(f"명부에 없는 사람입니다: {name}")
+    if not isinstance(memo, str):
+        raise ValueError("메모는 문자열이어야 합니다")
+    year, month = dates.parse_month(start_month)
+    items = store.data.get("recurring", [])
+    if not isinstance(items, list):
+        raise ValueError("반복 지출(recurring)은 목록이어야 합니다")
+    item = {"id": max((r["id"] for r in items), default=0) + 1, "day": day, "payer": payer, "amount": amt,
+            "members": list(members), "memo": memo, "weights": None,
+            "start_month": f"{year:04d}-{month:02d}", "last_month": None}
+    store.data["recurring"] = items
+    items.append(item)
+    return copy.deepcopy(item)
 
 
 def run_recurring(store, until):
-    """until 날짜까지 아직 만들지 않은 반복 지출을 만든다. 달 말일보다 큰 날은 말일로. 돌려주는 값: 만든 지출 목록."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """until 날짜까지 아직 만들지 않은 반복 지출을 만든다. 달 말일보다 큰 날은 말일로. 돌려주는 값: 만든 지출 목록.
+
+    반복마다 start_month(이미 만든 적이 있으면 last_month 다음 달)부터 until 의 달까지, 그달의 지출 날짜가
+    until 이하인 달만 만든다. 지출은 ledger.insert(recurring_id=반복 id, action="recurring")로 넣고
+    (명부·그날 회원·확정 기간 검사는 insert 가 한다), 만든 달을 last_month 에 적어 다시 만들지 않는다.
+    날짜순(같으면 반복 id 순)으로 만든다. 한 건이라도 실패하면 만들던 것을 모두 되돌리고 ValueError 를 낸다.
+    """
+    last = dates.parse(until)
+    items = store.data.get("recurring", [])
+    if not isinstance(items, list):
+        raise ValueError("반복 지출(recurring)은 목록이어야 합니다")
+    plan = []
+    for r in items:
+        first = dates.parse_month(r["start_month"])
+        if r.get("last_month"):
+            first = dates.next_month(*dates.parse_month(r["last_month"]))
+        if first > (last.year, last.month):
+            continue                     # months_between 의 오류에 기대지 않고 미리 거른다
+        for y, m in dates.months_between(first, (last.year, last.month)):
+            day = dt_date(y, m, min(r["day"], dates.days_in_month(y, m)))
+            if day <= last:
+                plan.append((day, r["id"], r))
+    plan.sort(key=lambda p: (p[0], p[1]))
+    backup = copy.deepcopy(store.data)
+    made = []
+    try:
+        for day, rid, r in plan:
+            made.append(ledger.insert(store, dates.fmt(day), r["payer"], r["amount"], r["members"], r["memo"],
+                                      r.get("weights"), recurring_id=rid, action="recurring"))
+            r["last_month"] = f"{day.year:04d}-{day.month:02d}"
+    except ValueError as exc:
+        store.data = backup
+        raise ValueError(f"{rid}번 반복 지출을 {dates.fmt(day)}에 만들 수 없습니다: {exc}") from None
+    return made

@@ -5,7 +5,7 @@ run 은 자료를 바꿨으면 True 를 돌려준다(통합 실행 틀이 그때
 인자 해석은 common/cliutil.py 의 _members(참여자), _weights(비율), _period(기간)를 쓴다.
 """
 
-from ..common import cliutil, textfmt
+from ..common import cliutil, dates, textfmt
 from ..features import settle
 
 GROUP = 'settle'
@@ -17,6 +17,20 @@ def add_parser(sub, period_args):
     period_args(s)
     t = grp.add_parser("transfers", help="송금 횟수를 줄인 '누가 누구에게 얼마' 목록")
     period_args(t)
+    ra = grp.add_parser("recur-add", help="매월 같은 날 생기는 반복 지출 등록")
+    ra.add_argument("day", type=int, help="매월 며칠(그달에 없으면 말일)")
+    ra.add_argument("payer")
+    ra.add_argument("amount")
+    ra.add_argument("members", help="참여자, 예: 김민수;이서연")
+    ra.add_argument("--start", required=True, help="첫 달 YYYY-MM")
+    ra.add_argument("--memo", default="")
+    rr = grp.add_parser("recur-run", help="날짜까지 아직 만들지 않은 반복 지출 만들기")
+    rr.add_argument("--until", help="YYYY-MM-DD, 없으면 오늘")
+    p = grp.add_parser("pay", help="이미 보낸 송금 기록(부분 정산)")
+    p.add_argument("date", help="보낸 날 YYYY-MM-DD")
+    p.add_argument("frm", metavar="from", help="보낸 사람")
+    p.add_argument("to", help="받은 사람")
+    p.add_argument("amount")
     lk = grp.add_parser("lock", help="기간의 정산을 확정한다(잔액 합이 0일 때만)")
     period_args(lk)
     return grp
@@ -47,6 +61,23 @@ def run(c, args, cfg, store, out):
         for frm, to, amount in moves:
             out(f"{frm} -> {to} {amount:,}원")
         return False
+    if c == "recur-add":
+        r = settle.add_recurring(store, args.day, args.payer, args.amount, cliutil._members(args.members),
+                                 args.memo, args.start)
+        out(f"반복 지출 {r['id']}번을 등록했습니다: 매월 {r['day']}일 {r['payer']} {r['amount']:,}원 "
+            f"({r['start_month']}부터)")
+        return True
+    if c == "recur-run":
+        made = settle.run_recurring(store, args.until or dates.today())
+        if not made:
+            out("새로 만든 반복 지출이 없습니다")
+        for e in made:
+            out(f"{e['id']}번 {e['date']} {e['payer']} {e['amount']:,}원 {e['memo']}".rstrip())
+        return bool(made)
+    if c == "pay":
+        t = settle.record_transfer(store, args.date, args.frm, args.to, args.amount)
+        out(f"송금을 기록했습니다: {t['date']} {t['from']} -> {t['to']} {t['amount']:,}원")
+        return True
     if c == "lock":
         start, end = cliutil._period(args)
         lock = settle.lock_period(store, start, end)
