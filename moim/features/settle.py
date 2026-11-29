@@ -166,8 +166,22 @@ def lock_period(store, start, end):
 
 
 def statement(store, start, end, person):
-    """정산 내역서: 그 사람이 어떤 지출에 얼마를 부담했는지. [(날짜, 번호, 메모, 지출 금액, 내 부담액)]"""
-    raise NotImplementedError("이 함수를 구현한다")
+    """정산 내역서: 그 사람이 어떤 지출에 얼마를 부담했는지. [(날짜, 번호, 메모, 지출 금액, 내 부담액)]
+
+    지출은 expenses_in(기간 양끝 포함, 삭제 제외, (날짜, 번호) 순)으로 고르고, 그 사람이 참여자인 지출만 넣는다.
+    내 부담액은 expense_shares(=money.split, 비율·나머지 1원 규약 그대로)의 그 사람 몫이라, 부담액을 모두 더하면
+    balances 의 부담할 돈(owed)과 같다. 메모가 없으면 "". 기간은 None 이면 그쪽 제한 없음. 자료는 바꾸지 않는다.
+    명부에 없는 사람이거나 시작일이 끝일보다 늦으면 ValueError.
+    """
+    if not isinstance(person, str) or store.member(person) is None:
+        raise ValueError(f"명부에 없는 사람입니다: {person}")
+    if start is not None and end is not None and dates.parse(start) > dates.parse(end):
+        raise ValueError(f"시작일이 끝일보다 늦습니다: {dates.fmt(start)} ~ {dates.fmt(end)}")
+    rows = []
+    for e in expenses_in(store, start, end):
+        if person in e["members"]:
+            rows.append((e["date"], e["id"], e.get("memo") or "", e["amount"], expense_shares(e)[person]))
+    return rows
 
 
 def exclude_member(store, eid, name):

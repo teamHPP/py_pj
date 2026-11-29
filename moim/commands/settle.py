@@ -31,6 +31,9 @@ def add_parser(sub, period_args):
     p.add_argument("frm", metavar="from", help="보낸 사람")
     p.add_argument("to", help="받은 사람")
     p.add_argument("amount")
+    st = grp.add_parser("statement", help="정산 내역서: 그 사람이 어떤 지출에 얼마를 부담했는지")
+    st.add_argument("person")
+    period_args(st)
     lk = grp.add_parser("lock", help="기간의 정산을 확정한다(잔액 합이 0일 때만)")
     period_args(lk)
     return grp
@@ -78,6 +81,21 @@ def run(c, args, cfg, store, out):
         t = settle.record_transfer(store, args.date, args.frm, args.to, args.amount)
         out(f"송금을 기록했습니다: {t['date']} {t['from']} -> {t['to']} {t['amount']:,}원")
         return True
+    if c == "statement":
+        start, end = cliutil._period(args)
+        rows = settle.statement(store, start, end, args.person)
+        if not rows:
+            out(f"{start} ~ {end} 기간에 {args.person}님이 부담한 지출이 없습니다")
+            return False
+        mine = sum(r[4] for r in rows)
+        out(f"{args.person} 정산 내역서: {start} ~ {end}")
+        out(textfmt.table(["날짜", "번호", "메모", "지출 금액", "내 부담액"],
+                          [[d, str(eid), memo, amount, share] for d, eid, memo, amount, share in rows],
+                          total=["합계", "", "", "", mine], numeric={3, 4}))
+        r = settle.balances(store, start, end)[args.person]
+        out(f"낸 돈 {r['paid']:,}원 - 부담할 돈 {r['owed']:,}원 + 보낸 송금 {r['sent']:,}원 "
+            f"- 받은 송금 {r['received']:,}원 = 잔액 {r['balance']:,}원")
+        return False
     if c == "lock":
         start, end = cliutil._period(args)
         lock = settle.lock_period(store, start, end)
