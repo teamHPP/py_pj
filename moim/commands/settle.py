@@ -26,6 +26,11 @@ def add_parser(sub, period_args):
     ra.add_argument("--memo", default="")
     rr = grp.add_parser("recur-run", help="날짜까지 아직 만들지 않은 반복 지출 만들기")
     rr.add_argument("--until", help="YYYY-MM-DD, 없으면 오늘")
+    p = grp.add_parser("pay", help="이미 보낸 송금 기록(부분 정산)")
+    p.add_argument("date", help="보낸 날 YYYY-MM-DD")
+    p.add_argument("frm", metavar="from", help="보낸 사람")
+    p.add_argument("to", help="받은 사람")
+    p.add_argument("amount")
     lk = grp.add_parser("lock", help="기간의 정산을 확정한다(잔액 합이 0일 때만)")
     period_args(lk)
     return grp
@@ -69,6 +74,10 @@ def run(c, args, cfg, store, out):
         for e in made:
             out(f"{e['id']}번 {e['date']} {e['payer']} {e['amount']:,}원 {e['memo']}".rstrip())
         return bool(made)
+    if c == "pay":
+        t = settle.record_transfer(store, args.date, args.frm, args.to, args.amount)
+        out(f"송금을 기록했습니다: {t['date']} {t['from']} -> {t['to']} {t['amount']:,}원")
+        return True
     if c == "lock":
         start, end = cliutil._period(args)
         lock = settle.lock_period(store, start, end)

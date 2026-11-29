@@ -107,8 +107,35 @@ def minimal_transfers(rows):
 
 
 def record_transfer(store, date, frm, to, amount):
-    """이미 보낸 송금을 기록한다(부분 정산)."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """이미 보낸 송금을 기록한다(부분 정산).
+
+    store.data["transfers"] 끝에 {"date": YYYY-MM-DD, "from", "to", "amount": 원}을 더하고 그 복사본을 돌려준다.
+    기록한 송금은 balances 의 보낸·받은 송금에 반영되어 잔액이 줄고, minimal_transfers 목록도 그만큼 줄어든다.
+    보내는 사람과 받는 사람은 명부에 있는 서로 다른 사람이어야 한다(탈퇴한 사람도 남은 돈은 주고받을 수 있으므로
+    그날 회원인지는 보지 않는다). 금액은 1원 이상. 확정된 기간의 날짜는 정산 결과가 바뀌므로 거부한다(규약 6).
+    잘못된 입력은 ValueError 이고 자료를 바꾸지 않는다. 디스크 저장은 명령 쪽이 한다.
+    """
+    day = dates.fmt(date)
+    for name in (frm, to):
+        if not isinstance(name, str) or store.member(name) is None:
+            raise ValueError(f"명부에 없는 사람입니다: {name}")
+    if frm == to:
+        raise ValueError(f"보내는 사람과 받는 사람이 같습니다: {frm}")
+    try:
+        amt = money.to_won(amount)
+    except (ValueError, ArithmeticError):
+        raise ValueError(f"금액 형식이 잘못되었습니다: {amount}") from None
+    if amt < 1:
+        raise ValueError(f"송금 금액은 1원 이상이어야 합니다: {amt}")
+    if is_locked(store, day):
+        raise ValueError(f"확정된 기간의 날짜라 송금을 기록할 수 없습니다: {day}")
+    items = store.data.get("transfers", [])
+    if not isinstance(items, list):
+        raise ValueError("송금 기록(transfers)은 목록이어야 합니다")
+    item = {"date": day, "from": frm, "to": to, "amount": amt}
+    store.data["transfers"] = items
+    items.append(item)
+    return dict(item)
 
 
 def lock_period(store, start, end):
