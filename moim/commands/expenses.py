@@ -40,6 +40,12 @@ def add_parser(sub, period_args):
     s = grp.add_parser("delete", help="지출 삭제")
     s.add_argument("id", type=int)
 
+    s = grp.add_parser("restore", help="삭제한 지출 되살리기")
+    s.add_argument("id", type=int)
+
+    s = grp.add_parser("undo", help="직전 수정 되돌리기")
+    s.add_argument("id", type=int)
+
     s = grp.add_parser("history", help="수정·삭제 이력")
     s.add_argument("id", type=int, nargs="?", help="주면 그 지출의 이력만")
 
@@ -86,6 +92,16 @@ def run(c, args, cfg, store, out):
     if c == "delete":
         e = expenses.delete_expense(store, args.id)
         out(f"삭제했습니다: {e['id']}번")
+        return True
+
+    if c == "restore":
+        e = expenses.restore_expense(store, args.id)
+        out(f"되살렸습니다: {e['id']}번")
+        return True
+
+    if c == "undo":
+        e = expenses.undo_last_edit(store, args.id)
+        out(f"직전 수정을 되돌렸습니다: {e['id']}번")
         return True
 
     if c == "history":
