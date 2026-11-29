@@ -344,6 +344,22 @@ class UndoLastEdit(StoreCase):
         self.assertEqual((last["action"], last["before"]["amount"], last["after"]["amount"]),
                           ("undo", 6000, 3000))
 
+    def test_rejects_when_target_member_is_now_inactive(self):
+        # 되돌아갈 값도 ledger.validate를 거쳐야 한다(규약 4·6-2 우회 방지)
+        e, _ = expenses.add_expense(self.store, "2026-11-20", KIM, 3000, [KIM, LEE])
+        expenses.edit_expense(self.store, e["id"], members=[KIM])
+        expenses.leave_member(self.store, LEE, "2026-11-15")
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+        self.assertEqual(self.store.get_expense(e["id"])["members"], [KIM])
+
+    def test_rejects_double_undo(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        expenses.undo_last_edit(self.store, e["id"])
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+
 
 class HistoryQuery(StoreCase):
     """확장 필수: 수정·삭제 이력 조회. 기록(store.record)은 이미 merge된 상태."""
