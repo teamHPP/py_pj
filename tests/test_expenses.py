@@ -254,6 +254,38 @@ class DeleteExpense(StoreCase):
             expenses.delete_expense(self.store, e["id"])
 
 
+class RestoreExpense(StoreCase):
+    """선택: 삭제한 지출 되살리기(규약 6: 추가·수정·삭제·되살리기 모두 확정 기간이면 거부)."""
+
+    def test_restores_deleted(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.delete_expense(self.store, e["id"])
+        restored = expenses.restore_expense(self.store, e["id"])
+        self.assertFalse(restored["deleted"])
+        self.assertFalse(self.store.get_expense(e["id"])["deleted"])
+
+    def test_rejects_restoring_not_deleted(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        with self.assertRaises(ValueError):
+            expenses.restore_expense(self.store, e["id"])
+
+    def test_rejects_restoring_locked_period(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.delete_expense(self.store, e["id"])
+        self.store.data["locks"] = [{"start": "2026-11-01", "end": "2026-11-30"}]
+        with self.assertRaises(ValueError):
+            expenses.restore_expense(self.store, e["id"])
+        self.assertTrue(self.store.get_expense(e["id"])["deleted"])
+
+    def test_records_history(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.delete_expense(self.store, e["id"])
+        expenses.restore_expense(self.store, e["id"])
+        last = self.store.data["history"][-1]
+        self.assertEqual((last["action"], last["before"]["deleted"], last["after"]["deleted"]),
+                          ("restore", True, False))
+
+
 class HistoryQuery(StoreCase):
     """확장 필수: 수정·삭제 이력 조회. 기록(store.record)은 이미 merge된 상태."""
 
@@ -394,6 +426,11 @@ class ExpenseCommands(StoreCase):
         changed, out = self.run_cmd(["exp", "delete", str(eid)])
         self.assertTrue(changed)
         self.assertTrue(self.store.get_expense(eid)["deleted"])
+
+        changed, out = self.run_cmd(["exp", "restore", str(eid)])
+        self.assertTrue(changed)
+        self.assertIn("되살렸습니다", out[-1])
+        self.assertFalse(self.store.get_expense(eid)["deleted"])
 
     def test_history(self):
         changed, out = self.run_cmd(["exp", "add", "2026-11-12", KIM, "9,000", f"{KIM};{LEE}"])
