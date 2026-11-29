@@ -140,7 +140,16 @@ def delete_expense(store, eid):
 
 
 def restore_expense(store, eid):
-    raise NotImplementedError("이 함수를 구현한다")
+    """삭제 표시된 지출을 되살린다. 확정 기간이면 거부한다(규약 6)."""
+    e = store.get_expense(eid)
+    if not e.get("deleted", False):
+        raise ValueError(f"삭제되지 않은 지출입니다: {eid}")
+    if is_locked(store, e["date"]):
+        raise ValueError(f"확정된 기간의 지출은 되살릴 수 없습니다: {e['date']}")
+    before = copy.deepcopy(e)
+    e["deleted"] = False
+    store.record("restore", eid, before, copy.deepcopy(e))
+    return copy.deepcopy(e)
 
 
 def undo_last_edit(store, eid):
