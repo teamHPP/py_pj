@@ -14,9 +14,10 @@ import csv
 import copy
 import json
 import os
+import tempfile
 from ..common import cliutil, dates, ledger, money
 from ..common.csvio import detect_encoding, read_csv_rows  # noqa: F401
-from ..common.queries import active_members, category_of, expenses_in, period_total
+from ..common.queries import active_members, category_of, expenses_in, is_locked, period_total
 from ..common.store import Store
 
 # CSV 열 순서. 열 이름은 지출 필드 이름 그대로 써서 다시 읽을 때(read_csv_rows) 연결 없이 읽히게 한다.
@@ -275,12 +276,115 @@ def import_csv(store, path, mapping=None, encoding=None, preview=False):
     return result
 
 
+def _same_path(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _check_backup_path(store, path):
+    """전체 백업 파일 경로 검사. 자동 백업(Store.save·backups·recover, 자료 파일 손상 대응)과 섞이지 않게
+    주 자료 파일, 자동 백업 폴더 안, 자동 백업과 같은 이름 모양(<자료파일명>.*.bak)은 거부한다(함수 규격 13절)."""
+    if not isinstance(path, (str, os.PathLike)) or not os.fspath(path):
+        raise ValueError(f"백업 파일 경로가 잘못되었습니다: {path!r}")
+    target = os.path.abspath(path)
+    if _same_path(target, store.path):
+        raise ValueError(f"자료 파일 자체에는 백업할 수 없습니다: {target}")
+    auto_dir = os.path.normcase(os.path.abspath(store.backup_dir))
+    folder = os.path.normcase(os.path.dirname(target))
+    if folder == auto_dir or folder.startswith(auto_dir + os.sep):
+        raise ValueError(f"자동 백업 폴더 안에는 백업할 수 없습니다(자동 백업과 섞지 않음): {target}")
+    name = os.path.basename(target)
+    if name.startswith(os.path.basename(os.path.abspath(store.path)) + ".") and name.lower().endswith(".bak"):
+        raise ValueError(f"자동 백업과 같은 모양의 이름은 쓸 수 없습니다(<자료파일명>.*.bak): {name}")
+    return target
+
+
 def backup_all(store, path):
-    raise NotImplementedError("이 함수를 구현한다")
+    """전체 자료 백업. 사용자가 정한 파일에 자료 전체를 쓴다. 돌려주는 값: 백업한 지출 건수(삭제 표시 포함)
+
+    - 자료 파일(data.json)과 같은 JSON 형식으로 store.data 의 모든 항목(모르는 키 포함)을 그대로 쓴다.
+      그래서 restore_all 로 되돌리거나 merge 로 다른 모임에 합칠 수 있다
+    - 같은 폴더의 임시 파일에 다 쓴 뒤 바꿔 끼운다(쓰다 멈춰도 원래 파일은 그대로). Store.save 는 자동 백업을
+      남기므로 쓰지 않는다. 주 자료 파일·자동 백업 폴더 안·<자료파일명>.*.bak 이름은 ValueError(13절 "섞지 않는다")
+    - Store 는 바꾸지 않는다. 폴더가 없거나 쓸 수 없으면 OSError
+    """
+    target = _check_backup_path(store, path)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(target) + ".", suffix=".tmp",
+                               dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(store.data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return len(store.data["expenses"])
+
+
+_EXPENSE_DEFAULTS = {"deleted": False, "weights": None, "category_fixed": False, "recurring_id": None}
+
+
+def _same_expense(a, b):
+    """함수 규격 1장: 없는 deleted·weights·category_fixed·recurring_id 는 기본값으로 읽고 비교한다."""
+    return dict(_EXPENSE_DEFAULTS, **a) == dict(_EXPENSE_DEFAULTS, **b)
+
+
+def _restore_plan(store, backup):
+    """복원으로 바뀌는 지출 [(번호, action, 바꾸기 전, 바꾼 뒤)]. 규약 6·6-1·A3 를 어기면 ValueError(아무것도 안 바꿈)."""
+    lock_key = lambda locks: sorted((str(l.get("start")), str(l.get("end"))) for l in locks if isinstance(l, dict))
+    if lock_key(store.data.get("locks", [])) != lock_key(backup.get("locks", [])):
+        raise ValueError("확정 기간(locks)이 지금 자료와 백업에서 달라 복원할 수 없습니다(규약 6)")
+    now = {e["id"]: e for e in store.data["expenses"]}
+    old = {e["id"]: e for e in backup["expenses"] if isinstance(e, dict) and "id" in e}
+    extra = sorted(set(old) - set(now))
+    if extra:   # 같은 모임이면 지출은 지워지지 않아(규약 6-1) 이런 번호가 없다
+        raise ValueError(f"지금 자료에 없는 지출 번호가 백업에 있습니다: {extra} (다른 모임 자료는 io merge 로 합치십시오)")
+    plan = []
+    for eid, before in now.items():
+        after = copy.deepcopy(old[eid]) if eid in old else dict(before, deleted=True)   # 백업 뒤에 생긴 지출은 삭제 표시만
+        if _same_expense(before, after):
+            continue
+        for day in (before.get("date"), after.get("date")):
+            if is_locked(store, day):
+                raise ValueError(f"{eid}번 지출은 확정된 기간({day})이라 복원으로 바꿀 수 없습니다(규약 6)")
+        was, will = before.get("deleted", False), after.get("deleted", False)
+        action = "restore" if was and not will else "delete" if will and not was else "edit"
+        plan.append((eid, action, copy.deepcopy(before), after))
+    return plan
 
 
 def restore_all(store, path):
-    raise NotImplementedError("이 함수를 구현한다")
+    """전체 자료 복원. 백업 파일의 자료로 store.data 전체를 바꾼다. 돌려주는 값: 복원한 지출 건수(삭제 표시 포함)
+
+    - 백업 파일은 공통 모듈 Store 로 읽어 자료 파일 형식을 검사한다(없는 새 항목은 기본값으로 채움, 모르는 키는 그대로)
+    - 파일이 없으면 OSError, 자료 파일 형식이 아니면 ValueError. 이때 지금 자료는 하나도 바꾸지 않는다
+    - 디스크 저장은 명령 쪽(통합 실행)이 Store.save 로 한다. 그때 복원 직전 자료가 자동 백업으로 남는다
+    - 규약 6: 확정 기간이 다르거나 확정 기간의 지출(그 기간으로 옮겨지는 것 포함)이 바뀌면 ValueError
+    - 규약 6-1·7: 지출은 지우지 않는다. 백업 뒤에 생긴 지출은 삭제 표시만 하고, 백업에만 있는 번호는 ValueError.
+      이력(history)은 덮어쓰지 않고, 바뀐 지출마다 Store.record 로 A3 의 action(edit·delete·restore)을 남긴다
+    - 명부·회비 입금·송금·반복 지출 등 다른 항목은 백업대로. next_id 는 지금과 백업 중 큰 값(번호를 다시 쓰지 않게)
+    """
+    if not isinstance(path, (str, os.PathLike)) or not os.fspath(path):
+        raise ValueError(f"백업 파일 경로가 잘못되었습니다: {path!r}")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"복원할 백업 파일이 없습니다: {path}")
+    try:
+        backup = Store(path).load().data
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"자료 파일 형식이 아닙니다(JSON 오류): {exc}") from None
+    plan = _restore_plan(store, backup)
+    changed = {eid: after for eid, _, _, after in plan}
+    data = copy.deepcopy(backup)
+    data["expenses"] = [changed.get(e["id"], e) for e in store.data["expenses"]]
+    data["history"] = store.data["history"]
+    data["locks"] = store.data["locks"]
+    data["next_id"] = max(store.data["next_id"], backup["next_id"])
+    store.data = data
+    for eid, action, before, after in plan:
+        store.record(action, eid, before, after)
+    return len(backup["expenses"])
 
 
 def _merge_member(m):
