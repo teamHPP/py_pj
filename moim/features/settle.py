@@ -190,8 +190,31 @@ def exclude_member(store, eid, name):
 
 
 def compare(old_rows, new_rows):
-    """이전 정산과 비교: {이름: (이전 잔액, 지금 잔액, 차이)}"""
-    raise NotImplementedError("이 함수를 구현한다")
+    """이전 정산과 비교: {이름: (이전 잔액, 지금 잔액, 차이)}
+
+    old_rows·new_rows: balances 의 결과 {이름: {"balance": 원, ...}}. 차이 = 지금 잔액 - 이전 잔액.
+    한쪽에만 있는 사람은 다른 쪽 잔액을 0으로 본다. 순서는 이전 정산에 나온 순서, 그다음 지금 정산에만 나온 순서.
+    입력은 바꾸지 않고 새 dict 를 돌려준다. 정산 결과 형식이 아니거나 잔액이 원 단위 int 가 아니면 ValueError.
+    """
+    old, new = _balance_of(old_rows, "이전"), _balance_of(new_rows, "지금")
+    result = {}
+    for name in [*old, *(n for n in new if n not in old)]:
+        before, after = old.get(name, 0), new.get(name, 0)
+        result[name] = (before, after, after - before)
+    return result
+
+
+def _balance_of(rows, label):
+    """정산 결과에서 {이름: 잔액}만 뽑는다(compare 전용). 형식이 틀리면 ValueError."""
+    if not isinstance(rows, dict):
+        raise ValueError(f"{label} 정산 결과는 {{이름: 행}} 형식이어야 합니다: {rows!r}")
+    out = {}
+    for name, r in rows.items():
+        b = r.get("balance") if isinstance(r, dict) else None
+        if isinstance(b, bool) or not isinstance(b, int):
+            raise ValueError(f"{label} 정산에서 {name}의 잔액이 원 단위 정수가 아닙니다: {b!r}")
+        out[name] = b
+    return out
 
 
 def add_recurring(store, day, payer, amount, members, memo, start_month):
