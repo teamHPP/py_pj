@@ -14,7 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..common import dates, money
 from ..common.textfmt import bar_chart, pad, table, width  # noqa: F401  (보고서 기능의 표 출력은 공통 함수로 제공)
-from ..common.queries import category_totals, expenses_in, period_total, person_paid
+from ..common.queries import category_of, category_totals, expenses_in, period_total, person_paid
 
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 
@@ -163,5 +163,59 @@ def save_report(text, path):
 
 
 def search(store, start=None, end=None, person=None, min_amount=None, max_amount=None, word=None):
-    """지출 검색. 기간, 사람(낸 사람이거나 참여자), 금액 범위, 메모 낱말로 찾는다. 삭제된 지출은 빼고 날짜순."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """지출 검색. 기간, 사람(낸 사람이거나 참여자), 금액 범위, 메모 낱말로 찾는다. 삭제된 지출은 빼고 날짜순.
+
+    - 조건은 모두 만족해야 한다(AND). None 인 조건은 보지 않는다. 조건이 하나도 없으면 삭제되지 않은 지출 전부
+    - 기간: expenses_in(05) 으로 고른다(양끝 포함, 삭제 제외, (날짜, 번호) 순서의 복사본). 시작일 > 끝일은 직접 확인
+    - 사람: 앞뒤 공백을 지운 이름이 낸 사람(payer)이거나 참여자(members)에 있으면 맞음
+    - 금액: min_amount <= 금액 <= max_amount (양끝 포함, 0 이상의 원 단위 int)
+    - 메모 낱말: 앞뒤 공백을 지운 낱말이 메모에 들어 있으면 맞음. 영문 대소문자는 가리지 않는다. 메모가 없으면 안 맞음
+    - 잘못된 날짜·시작일 > 끝일·빈 이름·빈 낱말·잘못된 금액·최소 > 최대는 ValueError. Store 는 바꾸지 않는다
+    """
+    if start is not None and end is not None and dates.parse(start) > dates.parse(end):
+        raise ValueError(f"시작일이 끝일보다 늦습니다: {dates.fmt(start)} > {dates.fmt(end)}")
+    if person is not None:
+        if not isinstance(person, str) or not person.strip():
+            raise ValueError(f"찾을 사람 이름이 비어 있거나 잘못되었습니다: {person!r}")
+        person = person.strip()
+    low = _search_amount(min_amount, "최소 금액")
+    high = _search_amount(max_amount, "최대 금액")
+    if low is not None and high is not None and low > high:
+        raise ValueError(f"최소 금액이 최대 금액보다 큽니다: {low:,} > {high:,}")
+    if word is not None:
+        if not isinstance(word, str) or not word.strip():
+            raise ValueError(f"찾을 메모 낱말이 비어 있거나 잘못되었습니다: {word!r}")
+        word = word.strip().casefold()
+
+    found = []
+    for e in expenses_in(store, start, end):
+        if person is not None and e.get("payer") != person and person not in (e.get("members") or []):
+            continue
+        if (low is not None and e["amount"] < low) or (high is not None and e["amount"] > high):
+            continue
+        memo = e.get("memo")
+        if word is not None and (not isinstance(memo, str) or word not in memo.casefold()):
+            continue
+        found.append(e)
+    return found
+
+
+def search_report(items):
+    """search 결과를 표 글로. 번호·날짜·낸 사람·금액·분류·메모 열과 합계 줄(건수·금액). 결과가 없으면 안내 한 줄."""
+    if not items:
+        return "조건에 맞는 지출이 없습니다"
+    # 번호는 글자로 넘겨 표가 천 단위 쉼표를 붙이지 않게 한다(1000번 → "1000")
+    rows = [[str(e["id"]), e["date"], e["payer"], e["amount"], category_of(e), e.get("memo") or ""] for e in items]
+    total = sum(e["amount"] for e in items)
+    body = table(["번호", "날짜", "낸 사람", "금액", "분류", "메모"], rows,
+                 total=["", "합계", f"{len(items)}건", total, "", ""], numeric={0, 3})
+    return f"검색 결과 {len(items)}건, 합계 {money.fmt(total)}원\n{body}"
+
+
+def _search_amount(value, label):
+    """검색 금액 조건 하나. None 이면 None, 아니면 0 이상의 원 단위 int 여야 한다."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label}은 0 이상의 원 단위 정수여야 합니다: {value!r}")
+    return value

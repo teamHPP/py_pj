@@ -39,6 +39,10 @@ def add_parser(sub, period_args):
     s.add_argument("--preview", action="store_true", help="넣지 않고 들어갈 줄·중복·오류만 보기")
     s = grp.add_parser("merge", help="다른 모임 자료 파일(data.json 형식)의 회원·지출 합치기")
     s.add_argument("path", help="다른 모임의 자료 파일 경로")
+    s = grp.add_parser("backup", help="전체 자료를 정한 파일에 백업(자동 백업과 별도)")
+    s.add_argument("path", help="백업 파일 경로(자동 백업 폴더 밖)")
+    s = grp.add_parser("restore", help="전체 자료를 백업 파일로 되돌리기(복원 직전 자료는 자동 백업에 남음)")
+    s.add_argument("path", help="백업 파일 경로")
     return grp
 
 
@@ -58,6 +62,14 @@ def _lines(nums):
 
 
 def run(c, args, cfg, store, out):
+    if c == "backup":
+        count = transfer_io.backup_all(store, args.path)
+        out(f"백업했습니다: {args.path} (지출 {count}건, 회원 {len(store.data['members'])}명)")
+        return False
+    if c == "restore":
+        count = transfer_io.restore_all(store, args.path)
+        out(f"복원했습니다: {args.path} (지출 {count}건, 회원 {len(store.data['members'])}명)")
+        return True
     if c == "merge":
         r = transfer_io.merge_detail(store, args.path)
         out(f"합쳤습니다: 지출 {len(r['added'])}건" + (f", 새 회원 {len(r['members'])}명" if r["members"] else ""))

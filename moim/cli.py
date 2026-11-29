@@ -1,11 +1,12 @@
 """통합 실행 틀(최소판). 팀 공동 작업 "통합 실행" 담당이 완성한다.
 
 지금 하는 일: 명령 묶음(moim/commands/*.py)을 붙이고, 설정을 읽고, 자료를 읽어 실행한 뒤 바뀌었으면 저장한다.
-더할 일: init(기본 설정 파일 만들기), 오류를 "오류: 이유" 한 줄로 안내하고 종료 코드 1 돌려주기,
-로그 남기기, 자료 파일이 깨졌을 때 복구 안내.
+오류는 "오류: 이유" 한 줄로 안내하고 종료 코드 1 을 돌려준다(담당: 김정빈).
+더할 일: init(기본 설정 파일 만들기), 로그 남기기, 자료 파일이 깨졌을 때 복구 안내.
 """
 
 import argparse
+import sys
 
 from .commands import budget, categorize, expenses, members, report, settle, transfer_io
 from .common import config as cfgmod
@@ -36,10 +37,45 @@ def run(args, cfg, store, out=print):
     raise ValueError(f"모르는 명령입니다: {args.group}")
 
 
-def main(argv=None, out=print):
+def main(argv=None, out=None, err=None):
+    """명령 하나를 실행하고 종료 코드를 돌려준다. 성공 0, 오류 1.
+
+    - out: 결과 한 줄을 받는 함수(없으면 화면), err: 오류 안내를 받는 함수(없으면 표준 오류)
+    - 잘못된 입력·파일 문제(ValueError·OSError)와 아직 만들지 않은 기능(NotImplementedError)은
+      Traceback 대신 "오류: 이유" 한 줄로 알리고 1 을 돌려준다. 이때 자료 파일은 저장하지 않는다
+    """
+    out = out or safe_print
+    err = err or (lambda text: safe_print(text, sys.stderr))
     args = build_parser().parse_args(argv)
-    cfg = cfgmod.load(args.config)
-    store = Store(cfg["data"]).load()
-    if run(args, cfg, store, out):
-        store.save()
+    try:
+        cfg = cfgmod.load(args.config)
+        store = Store(cfg["data"]).load()
+        if run(args, cfg, store, out):
+            store.save()
+    except (ValueError, OSError, NotImplementedError) as exc:
+        err(f"오류: {error_reason(exc)}")
+        return 1
     return 0
+
+
+def error_reason(exc):
+    """예외를 사용자에게 보여 줄 한 줄 이유로 바꾼다."""
+    if isinstance(exc, FileNotFoundError):
+        return f"파일이 없습니다: {exc.filename}"
+    if isinstance(exc, PermissionError):
+        return f"파일에 접근할 수 없습니다: {exc.filename}"
+    if isinstance(exc, OSError):
+        return f"파일을 읽거나 쓸 수 없습니다: {exc.filename or exc.strerror or exc}"
+    if isinstance(exc, NotImplementedError):
+        return f"아직 만들지 않은 기능입니다: {exc}"
+    return " ".join(str(exc).split()) or type(exc).__name__
+
+
+def safe_print(text, stream=None):
+    """콘솔이 표시하지 못하는 글자(예: CP949 콘솔의 —)는 ? 로 바꿔 출력한다(UnicodeEncodeError 로 멈추지 않게)."""
+    stream = stream or sys.stdout
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "utf-8"
+        print(str(text).encode(encoding, "replace").decode(encoding), file=stream)
