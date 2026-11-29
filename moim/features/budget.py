@@ -233,8 +233,27 @@ def dues_deduction(store, cfg, month):
 
 
 def budget_table(store, cfg, month):
-    """예산 대비 실제 표 자료. [(분류, 예산, 실제, 차이)] 마지막 줄은 전체."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """예산 대비 실제 표 자료. [(분류, 예산, 실제, 차이)] 마지막 줄은 전체.
+
+    - 차이 = 예산 - 실제(남은 금액, 넘으면 음수). 금액은 모두 원 단위 int
+    - 분류 줄: 설정의 분류별 예산(category_budgets) 순서대로, 그 뒤에 예산이 없는데 지출이 있는 분류를
+      category_totals(04) 순서대로 예산 0 으로 붙인다(분류 줄의 실제 합 = 전체 실제)
+    - 마지막 줄: ("전체", 월 예산 cfg["budget"]["monthly"], 그달 period_total(19), 차이)
+    - 잘못된 month·설정은 ValueError. Store 는 바꾸지 않는다
+    """
+    start, end = dates.month_range(*dates.parse_month(month))
+    limit = monthly_budget(cfg)
+    budgets = category_budgets(cfg)
+    totals = category_totals(store, start, end)
+    names = list(budgets) + [name for name in totals if name not in budgets]
+    rows = []
+    for name in names:
+        planned = budgets.get(name, 0)
+        spent = totals.get(name, {"count": 0, "amount": 0})["amount"]
+        rows.append((name, planned, spent, planned - spent))
+    spent = period_total(store, start, end)
+    rows.append(("전체", limit, spent, limit - spent))
+    return rows
 
 
 def suggest_budget(store, month):
