@@ -23,6 +23,9 @@ def add_parser(sub, period_args):
 
     grp.add_parser("list", help="명부 목록")
 
+    s = grp.add_parser("load", help="명부 파일(이름,가입일[,탈퇴일])을 읽어 명부에 반영")
+    s.add_argument("path", nargs="?", help="명부 파일(안 주면 설정 파일의 members_file)")
+
     return grp
 
 
@@ -44,6 +47,14 @@ def run(c, args, cfg, store, out):
         for m in items:
             out(f"{m['name']} 가입 {m['joined']} 탈퇴 {m['left'] or '-'}")
         return False
+
+    if c == "load":   # 팀 공동 작업 설정 파일
+        path = args.path or cfg.get("members_file", "members.txt")
+        added, left, errors = expenses.load_members_file(store, path)
+        out(f"명부 파일 반영: 추가 {len(added)}명, 탈퇴 반영 {len(left)}명, 오류 {len(errors)}줄")
+        for no, why in errors:
+            out(f"오류 {no}번 줄: {why}")
+        return bool(added or left)
 
     out(f"아직 만들지 않은 명령입니다: {GROUP} {c or ''}".rstrip())
     return False

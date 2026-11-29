@@ -56,8 +56,42 @@ def leave_member(store, name, left):
 
 def load_members_file(store, path):
     """명부 파일을 읽어 명부에 반영한다. 한 줄 형식: 이름,가입일[,탈퇴일]. '#' 줄과 빈 줄은 건너뛴다.
-    이미 있는 사람은 탈퇴일만 반영한다. 돌려주는 값: (추가한 이름, 탈퇴 반영한 이름, [(줄 번호, 오류)])"""
-    raise NotImplementedError("이 함수를 구현한다")
+    이미 있는 사람은 탈퇴일만 반영한다. 돌려주는 값: (추가한 이름, 탈퇴 반영한 이름, [(줄 번호, 오류)])
+
+    담당: 팀 공동 작업 "설정 파일"(구현순서 6장: 기능 1 담당의 승인을 받아 채운다).
+    - 인코딩은 csvio.detect_encoding 으로 판별한다(UTF-8·CP949, 엑셀 저장 파일). 파일이 없으면 OSError
+    - 줄마다 따로 반영한다. 잘못된 줄은 그 줄만 건너뛰고 (줄 번호, 이유)로 돌려준다. 줄 번호는 1부터
+    - 새 사람은 add_member 로 더하고, 탈퇴일이 있으면 leave_member 로 적는다(탈퇴일이 가입일보다 빠르면 그 줄 거부)
+    - 이미 있는 사람은 가입일을 바꾸지 않는다. 탈퇴일이 있고 지금과 다를 때만 leave_member 로 적는다
+    """
+    with open(path, encoding=detect_encoding(path)) as f:
+        lines = f.read().splitlines()
+    added, left, errors = [], [], []
+    for no, line in enumerate(lines, 1):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        parts = [p.strip() for p in text.split(",")]
+        try:
+            if len(parts) not in (2, 3) or not parts[0] or not parts[1]:
+                raise ValueError(f"형식이 잘못되었습니다(이름,가입일[,탈퇴일]): {text}")
+            name, joined = parts[0], parts[1]
+            left_day = dates.fmt(parts[2]) if len(parts) == 3 and parts[2] else None
+            m = store.member(name)
+            if m is None:
+                if left_day is not None and left_day < dates.fmt(joined):
+                    raise ValueError(f"탈퇴일이 가입일보다 빠릅니다: {left_day} < {dates.fmt(joined)}")
+                add_member(store, name, joined)
+                added.append(name)
+                if left_day is not None:
+                    leave_member(store, name, left_day)
+                    left.append(name)
+            elif left_day is not None and m.get("left") != left_day:
+                leave_member(store, name, left_day)
+                left.append(name)
+        except ValueError as exc:
+            errors.append((no, str(exc)))
+    return added, left, errors
 
 
 def list_members(store):
