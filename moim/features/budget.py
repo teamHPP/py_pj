@@ -14,7 +14,7 @@
 """
 
 import copy
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..common import dates, ledger, money
 from ..common.csvio import read_csv_rows
@@ -131,8 +131,23 @@ def category_budgets(cfg):
 
 
 def forecast(store, month, today):
-    """지금 속도로 쓰면 월말 합계가 얼마가 되는지. (오늘까지 지출 / 지난 일수) x 그달 일수."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """지금 속도로 쓰면 월말 합계가 얼마가 되는지. (오늘까지 지출 / 지난 일수) x 그달 일수.
+
+    - month: "YYYY-MM", today: 날짜(None 이면 오늘). 지난 일수는 1일부터 today 까지(양끝 포함, 규약 3)
+    - 오늘까지 지출은 period_total(19) 로만 센다(삭제 제외). 결과는 원 단위로 사사오입(규약 1장 금액)
+    - today 가 그달 1일보다 앞이면 아직 쓴 것이 없으므로 0. 말일보다 뒤면 그달 실제 합계
+    - 돌려주는 값: 원 단위 int. 잘못된 month·today 는 ValueError. Store 는 바꾸지 않는다
+    """
+    year, mon = dates.parse_month(month)
+    start, end = dates.month_range(year, mon)
+    day = dates.today() if today is None else dates.parse(today)
+    if day < start:
+        return 0
+    day = min(day, end)
+    spent = period_total(store, start, day)
+    elapsed = (day - start).days + 1
+    total = Decimal(spent) * dates.days_in_month(year, mon) / elapsed
+    return int(total.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def record_payment(store, date, member, amount, memo=""):

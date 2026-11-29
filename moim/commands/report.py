@@ -5,7 +5,7 @@ run 은 자료를 바꿨으면 True 를 돌려준다(통합 실행 틀이 그때
 인자 해석은 common/cliutil.py 의 _members(참여자), _weights(비율), _period(기간)를 쓴다.
 """
 
-from ..common import cliutil
+from ..common import cliutil, money
 from ..features import report
 
 GROUP = 'report'
@@ -24,7 +24,21 @@ def add_parser(sub, period_args):
     s.add_argument("start_month", help="시작 달 YYYY-MM")
     s.add_argument("end_month", help="끝 달 YYYY-MM")
 
+    s = grp.add_parser("search", help="지출 검색(조건을 모두 만족하는 지출, 삭제 제외, 날짜순)")
+    period_args(s)
+    s.add_argument("--person", help="낸 사람이거나 참여자인 사람")
+    s.add_argument("--min", dest="min_amount", help="최소 금액(포함), 예: 5,000")
+    s.add_argument("--max", dest="max_amount", help="최대 금액(포함), 예: 30000")
+    s.add_argument("--word", help="메모에 들어 있는 낱말")
+
     return grp
+
+
+def _search_range(args):
+    """--month 나 --start·--end 가 둘 다 있으면 cliutil._period, 아니면 주어진 쪽만 제한(없으면 전체)."""
+    if args.month or (args.start and args.end):
+        return cliutil._period(args)
+    return args.start, args.end
 
 
 def run(c, args, cfg, store, out):
@@ -39,6 +53,14 @@ def run(c, args, cfg, store, out):
 
     if c == "months":
         out(report.monthly_report(store, args.start_month, args.end_month))
+        return False
+
+    if c == "search":
+        start, end = _search_range(args)
+        low = None if args.min_amount is None else money.to_won(args.min_amount)
+        high = None if args.max_amount is None else money.to_won(args.max_amount)
+        items = report.search(store, start, end, person=args.person, min_amount=low, max_amount=high, word=args.word)
+        out(report.search_report(items))
         return False
 
     out(f"아직 만들지 않은 명령입니다: {GROUP} {c or ''}".rstrip())
