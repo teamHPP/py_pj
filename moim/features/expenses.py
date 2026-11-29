@@ -153,8 +153,32 @@ def restore_expense(store, eid):
 
 
 def undo_last_edit(store, eid):
-    """그 지출의 가장 최근 수정(edit)을 되돌린다. 수정 이력의 바꾸기 전 값으로 돌려놓고, 되돌린 사실도 이력에 남긴다."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """그 지출의 가장 최근 수정(edit)을 되돌린다. 수정 이력의 바꾸기 전 값으로 돌려놓고, 되돌린 사실도 이력에 남긴다.
+
+    삭제된 지출, 이미 되돌린 상태(되돌릴 내용이 없음)는 거부한다. 현재 날짜가 확정 기간이면 거부하고,
+    되돌아갈 값은 edit_expense와 같이 ledger.validate로 검사한다(날짜 잠금·명부·회원 기간 전부 포함).
+    """
+    e = store.get_expense(eid)
+    if e.get("deleted", False):
+        raise ValueError(f"삭제된 지출은 되돌릴 수 없습니다: {eid}")
+    last_edit = None
+    for h in store.data["history"]:
+        if h["id"] == eid and h["action"] == "edit":
+            last_edit = h
+    if last_edit is None:
+        raise ValueError(f"되돌릴 수정 이력이 없습니다: {eid}")
+    target = last_edit["before"]
+    if e == target:
+        raise ValueError(f"이미 되돌려서 되돌릴 내용이 없습니다: {eid}")
+    if is_locked(store, e["date"]):
+        raise ValueError(f"확정된 기간의 지출은 되돌릴 수 없습니다: {e['date']}")
+    ledger.validate(store, target["date"], target["payer"], target["amount"], target["members"],
+                     target.get("weights"))
+    before = copy.deepcopy(e)
+    e.clear()
+    e.update(copy.deepcopy(target))
+    store.record("undo", eid, before, copy.deepcopy(e))
+    return copy.deepcopy(e)
 
 
 def history(store, eid=None):

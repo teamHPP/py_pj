@@ -286,6 +286,81 @@ class RestoreExpense(StoreCase):
                           ("restore", True, False))
 
 
+class UndoLastEdit(StoreCase):
+    """선택: 직전 수정 되돌리기."""
+
+    def test_undoes_last_edit(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        undone = expenses.undo_last_edit(self.store, e["id"])
+        self.assertEqual(undone["amount"], 3000)
+        self.assertEqual(self.store.get_expense(e["id"])["amount"], 3000)
+
+    def test_undoes_only_most_recent_edit(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        expenses.edit_expense(self.store, e["id"], amount=9000)
+        undone = expenses.undo_last_edit(self.store, e["id"])
+        self.assertEqual(undone["amount"], 6000)   # 바로 앞 수정 전 값(원래 3000이 아니다)
+
+    def test_rejects_when_never_edited(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+
+    def test_rejects_deleted(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        expenses.delete_expense(self.store, e["id"])
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+
+    def test_rejects_when_current_date_locked(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        self.store.data["locks"] = [{"start": "2026-11-01", "end": "2026-11-30"}]
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+
+    def test_rejects_when_target_date_locked(self):
+        e, _ = expenses.add_expense(self.store, "2026-10-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], date="2026-11-12")
+        self.store.data["locks"] = [{"start": "2026-10-01", "end": "2026-10-31"}]
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+        self.assertEqual(self.store.get_expense(e["id"])["date"], "2026-11-12")
+
+    def test_restores_all_changed_fields(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, [KIM, LEE], memo="원래 메모")
+        expenses.edit_expense(self.store, e["id"], amount=6000, memo="바뀐 메모", members=[KIM])
+        undone = expenses.undo_last_edit(self.store, e["id"])
+        self.assertEqual((undone["amount"], undone["memo"], undone["members"]), (3000, "원래 메모", [KIM, LEE]))
+
+    def test_records_history(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        expenses.undo_last_edit(self.store, e["id"])
+        last = self.store.data["history"][-1]
+        self.assertEqual((last["action"], last["before"]["amount"], last["after"]["amount"]),
+                          ("undo", 6000, 3000))
+
+    def test_rejects_when_target_member_is_now_inactive(self):
+        # 되돌아갈 값도 ledger.validate를 거쳐야 한다(규약 4·6-2 우회 방지)
+        e, _ = expenses.add_expense(self.store, "2026-11-20", KIM, 3000, [KIM, LEE])
+        expenses.edit_expense(self.store, e["id"], members=[KIM])
+        expenses.leave_member(self.store, LEE, "2026-11-15")
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+        self.assertEqual(self.store.get_expense(e["id"])["members"], [KIM])
+
+    def test_rejects_double_undo(self):
+        e, _ = expenses.add_expense(self.store, "2026-11-12", KIM, 3000, NAMES)
+        expenses.edit_expense(self.store, e["id"], amount=6000)
+        expenses.undo_last_edit(self.store, e["id"])
+        with self.assertRaises(ValueError):
+            expenses.undo_last_edit(self.store, e["id"])
+
+
 class HistoryQuery(StoreCase):
     """확장 필수: 수정·삭제 이력 조회. 기록(store.record)은 이미 merge된 상태."""
 
@@ -422,6 +497,11 @@ class ExpenseCommands(StoreCase):
         changed, out = self.run_cmd(["exp", "edit", str(eid), "--amount", "6000"])
         self.assertTrue(changed)
         self.assertEqual(self.store.get_expense(eid)["amount"], 6000)
+
+        changed, out = self.run_cmd(["exp", "undo", str(eid)])
+        self.assertTrue(changed)
+        self.assertIn("되돌렸습니다", out[-1])
+        self.assertEqual(self.store.get_expense(eid)["amount"], 9000)
 
         changed, out = self.run_cmd(["exp", "delete", str(eid)])
         self.assertTrue(changed)
