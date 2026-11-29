@@ -69,17 +69,11 @@ class Store:
             stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             name = f"{os.path.basename(path)}.{stamp}.{secrets.token_hex(4)}.bak"
             shutil.copyfile(path, os.path.join(self.backup_dir, name))
-        folder = os.path.dirname(path)
-        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
+        tmp = self._write_temp(path, self.data)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
             os.replace(tmp, path)
         except BaseException:
-            if os.path.exists(tmp):
-                os.remove(tmp)
+            os.remove(tmp)
             raise
         old = self.backups()
         for extra in old[:max(0, len(old) - self.keep)]:
@@ -112,8 +106,59 @@ class Store:
         return os.path.abspath(self.path)
 
     def recover(self):
-        """깨진 파일을 옆에 남기고 마지막 정상 백업을 불러온다. 불러온 백업 경로를 recovered_from 에 둔다."""
-        raise NotImplementedError("자료 파일 손상 대응 담당이 구현한다")
+        """깨진 파일을 옆에 남기고 마지막 정상 백업을 불러온다. 불러온 백업 경로를 recovered_from 에 둔다.
+        담당: 이은경(자료 파일 손상 대응). 규격: docs/공통모듈_함수규격.md 14
+
+        1. backups() 를 최신부터 보며 JSON 과 자료 모양이 정상인 첫 백업을 고른다(깨진 백업은 건너뜀).
+        2. 고른 백업 내용(없는 새 최상위 항목은 기본값, 모르는 키는 그대로)을 같은 폴더 임시 파일에 다 쓴다.
+        3. 주 자료 파일이 있으면 옆에 <자료파일명>.broken.<YYYYMMDD_HHMMSS> 로 복사해 남긴다.
+        4. os.replace 로 임시 파일과 주 자료 파일을 바꾼 뒤에만 self.data 와 self.recovered_from 을 바꾼다.
+        정상 백업이 없으면 ValueError("복구할 정상 백업이 없습니다")이고 파일·self.data·recovered_from 은 그대로다.
+        백업 파일은 지우거나 바꾸지 않는다. 돌려주는 값: self
+        """
+        path = self._checked_path()
+        chosen = data = None
+        for bak in reversed(self.backups()):
+            try:
+                with open(bak, encoding="utf-8") as f:
+                    candidate = json.load(f)
+                self._check_shape(candidate)
+            except (OSError, ValueError):        # 깨진 JSON·글자·자료 모양(JSONDecodeError 도 ValueError)
+                continue
+            chosen, data = bak, candidate
+            break
+        if chosen is None:
+            raise ValueError("복구할 정상 백업이 없습니다")
+        tmp = self._write_temp(path, data)
+        try:
+            if os.path.exists(path):
+                stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+                broken, n = f"{path}.broken.{stamp}", 1
+                while os.path.exists(broken):
+                    broken, n = f"{path}.broken.{stamp}_{n}", n + 1
+                shutil.copyfile(path, broken)
+            os.replace(tmp, path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+        self.data = data
+        self.recovered_from = chosen
+        return self
+
+    @staticmethod
+    def _write_temp(path, data):
+        """path 와 같은 폴더의 임시 파일에 JSON 을 다 쓰고(fsync) 닫은 뒤 그 경로를 돌려준다. 실패하면 임시 파일을 지운다."""
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            os.remove(tmp)
+            raise
+        return tmp
 
     def new_id(self):
         eid = self.data["next_id"]
