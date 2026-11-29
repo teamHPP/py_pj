@@ -686,6 +686,169 @@ class RoundtripTest(ExportData):
             line.encode("cp949")
 
 
+class BackupRestoreTest(ExportData):
+    """선택 "전체 자료 백업과 복원": backup_all·restore_all. 자동 백업(Store.save·backups)과 섞지 않는다(규격 13절)."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.data["members"].append({"name": "양정현", "joined": "2026-09-01", "left": None})
+        self.store.data["locks"] = [{"start": "2026-09-01", "end": "2026-09-30"}]
+        self.store.data["payments"] = [{"id": 1, "date": "2026-11-02", "member": "양정현", "amount": 20000,
+                                        "memo": "", "source": "manual"}]
+        self.store.data["unknown_key"] = {"남은": "값"}                 # 모르는 키도 그대로
+
+    def test_backup_then_restore(self):
+        p = self.path("full.json")
+        before = copy.deepcopy(self.store.data)
+        self.assertEqual(transfer_io.backup_all(self.store, p), 5)    # 삭제 표시된 4번까지 5건
+        self.assertEqual(self.store.data, before)                     # 백업은 자료를 바꾸지 않음
+        self.store.get_expense(2)["memo"] = "고침"
+        self.store.get_expense(4)["deleted"] = False                  # 백업에선 삭제 표시였던 지출
+        self.store.data["expenses"].append(dict(E, id=6, date="2026-11-25"))   # 백업 뒤에 생긴 지출
+        self.store.data["next_id"] = 7
+        self.store.data["members"] = []
+        self.store.data["history"] = [{"at": "x", "action": "add", "id": 6, "before": None, "after": {}}]
+        self.assertEqual(transfer_io.restore_all(self.store, p), 5)
+        e = {x["id"]: x for x in self.store.data["expenses"]}
+        self.assertEqual([e[i] for i in (1, 2, 3, 4, 5)], before["expenses"])   # 백업대로 되돌아옴
+        self.assertEqual(e[6]["deleted"], True)                        # 규약 6-1: 지우지 않고 삭제 표시만
+        self.assertEqual(self.store.data["members"], before["members"])
+        self.assertEqual(self.store.data["unknown_key"], before["unknown_key"])
+        self.assertEqual(self.store.data["next_id"], 7)                # 번호를 다시 쓰지 않게 큰 값
+        h = self.store.data["history"]                                 # 규약 7: 이력은 덮어쓰지 않고 바뀐 것마다 남김
+        self.assertEqual([(x["action"], x["id"]) for x in h], [("add", 6), ("edit", 2), ("delete", 4), ("delete", 6)])
+        self.assertEqual((h[1]["before"]["memo"], h[1]["after"]["memo"]), ("고침", before["expenses"][1]["memo"]))
+
+    def test_restore_undeletes_with_restore_action(self):
+        p = self.path("full.json")
+        transfer_io.backup_all(self.store, p)
+        self.store.get_expense(2)["deleted"] = True
+        transfer_io.restore_all(self.store, p)
+        self.assertEqual((self.store.get_expense(2)["deleted"], self.store.data["history"][-1]["action"]),
+                         (False, "restore"))                          # A3: 되살리기
+
+    def test_restore_respects_locks(self):
+        # 규약 6: 확정 기간의 지출은 바꿀 수 없고 그 기간으로 옮길 수도 없다. 확정 기간 자체도 복원으로 바꾸지 않는다
+        p = self.path("full.json")
+        transfer_io.backup_all(self.store, p)
+        self.store.data["locks"].append({"start": "2026-11-01", "end": "2026-11-30"})
+        with self.assertRaisesRegex(ValueError, "확정 기간"):          # 백업엔 11월 확정이 없음
+            transfer_io.restore_all(self.store, p)
+        transfer_io.backup_all(self.store, p)                          # 11월 확정까지 백업
+        for change in (lambda: self.store.get_expense(2).update(amount=6001),       # 확정 기간 지출 수정
+                       lambda: self.store.get_expense(5).update(date="2026-11-20"),  # 그 기간으로 옮김
+                       lambda: self.store.data["expenses"].append(dict(E, id=6, date="2026-11-21"))):
+            saved = copy.deepcopy(self.store.data)
+            change()
+            before = copy.deepcopy(self.store.data)
+            with self.subTest(), self.assertRaisesRegex(ValueError, "규약 6"):
+                transfer_io.restore_all(self.store, p)
+            self.assertEqual(self.store.data, before)                  # 거부하면 아무것도 안 바뀜
+            self.store.data = saved
+
+    def test_restore_keeps_locked_transfers(self):
+        # 확정 기간의 송금 기록이 바뀌면 확정한 잔액이 바뀌므로 거부, 확정 밖 송금은 백업대로
+        p = self.path("full.json")
+        self.store.data["locks"].append({"start": "2026-11-01", "end": "2026-11-30"})
+        transfer_io.backup_all(self.store, p)
+        self.store.data["transfers"].append({"date": "2026-11-20", "from": "이", "to": "김", "amount": 3000})
+        before = copy.deepcopy(self.store.data)
+        with self.assertRaisesRegex(ValueError, "송금 기록"):
+            transfer_io.restore_all(self.store, p)
+        self.assertEqual(self.store.data, before)
+        self.store.data["transfers"] = [{"date": "2026-12-05", "from": "이", "to": "김", "amount": 3000}]
+        transfer_io.restore_all(self.store, p)
+        self.assertEqual(self.store.data["transfers"], [])
+
+    def test_backup_only_id_is_other_group(self):
+        p = self.path("full.json")
+        transfer_io.backup_all(self.store, p)
+        self.store.data["expenses"] = [e for e in self.store.data["expenses"] if e["id"] != 5]
+        before = copy.deepcopy(self.store.data)
+        with self.assertRaisesRegex(ValueError, "io merge"):
+            transfer_io.restore_all(self.store, p)
+        self.assertEqual(self.store.data, before)
+
+    def test_backup_file_is_data_file_format(self):
+        # 자료 파일과 같은 형식이라 merge 로 다른 모임에 합칠 수도 있다
+        p = self.path("full.json")
+        transfer_io.backup_all(self.store, p)
+        from moim.common.store import Store
+        self.assertEqual(Store(p).load().data["expenses"], self.store.data["expenses"])
+        with open(p, encoding="utf-8") as f:
+            self.assertIn("회의 후 저녁", f.read())                      # 한글 그대로
+
+    def test_not_mixed_with_auto_backup(self):
+        # 함수 규격 13절: 사용자가 정한 전체 백업과 자동 백업은 섞지 않는다
+        name = os.path.basename(self.store.path)
+        auto = self.store.backup_dir
+        os.makedirs(auto, exist_ok=True)
+        for bad in (self.store.path,                                 # 주 자료 파일 자체
+                    os.path.join(auto, "mine.json"),                 # 자동 백업 폴더 안
+                    os.path.join(auto, "sub", "mine.json"),
+                    self.path(f"{name}.20261129_000000_000000.abcd1234.bak")):   # 자동 백업 이름 모양
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                transfer_io.backup_all(self.store, bad)
+        self.assertEqual(os.listdir(auto), [])                       # 자동 백업 폴더에는 아무것도 안 생김
+        self.assertEqual(self.store.backups(), [])
+        transfer_io.backup_all(self.store, auto + "2.json")           # 이름만 비슷한 다른 곳은 됨
+        transfer_io.backup_all(self.store, self.path("my.bak"))      # 자료 파일 이름 모양이 아니면 .bak 도 됨
+
+    def test_restore_then_save_keeps_auto_backup(self):
+        # 복원 뒤 Store.save(자료 파일 손상 대응)가 복원 직전 자료를 자동 백업으로 남긴다
+        p = self.path("full.json")
+        transfer_io.backup_all(self.store, p)
+        self.store.get_expense(2)["memo"] = "고침"
+        self.store.save()
+        transfer_io.restore_all(self.store, p)
+        self.store.save()                                              # 복원 저장 → "고침" 상태가 자동 백업에 남음
+        with open(self.store.backups()[-1], encoding="utf-8") as f:
+            self.assertIn("고침", f.read())
+        self.assertNotEqual(self.store.get_expense(2)["memo"], "고침")
+
+    def test_bad_restore_changes_nothing(self):
+        before = copy.deepcopy(self.store.data)
+        with self.assertRaises(OSError):
+            transfer_io.restore_all(self.store, self.path("없음.json"))
+        for text in ("{", "[]", '{"members": []}', '{"expenses": []}'):
+            p = self.path("bad.json")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                transfer_io.restore_all(self.store, p)
+        for bad in (None, "", 3):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                transfer_io.restore_all(self.store, bad)
+        self.assertEqual(self.store.data, before)
+
+    def test_backup_failure_keeps_old_file(self):
+        p = self.path("full.json")
+        transfer_io.backup_all(self.store, p)
+        with open(p, encoding="utf-8") as f:
+            old = f.read()
+        self.store.data["broken"] = object()                          # JSON 으로 쓸 수 없는 값
+        with self.assertRaises(TypeError):
+            transfer_io.backup_all(self.store, p)
+        with open(p, encoding="utf-8") as f:
+            self.assertEqual(f.read(), old)                           # 원래 백업 파일 그대로
+        self.assertEqual([n for n in os.listdir(self.dir) if n.endswith(".tmp")], [])   # 임시 파일도 안 남음
+        with self.assertRaises(OSError):
+            transfer_io.backup_all(self.store, self.path("없는폴더/full.json"))
+
+    def test_backup_restore_commands(self):
+        from moim import cli
+        p = self.path("full.json")
+        out = []
+        self.assertFalse(cli.run(cli.build_parser().parse_args(["io", "backup", p]), self.cfg, self.store,
+                                 out.append))                         # 백업은 자료를 안 바꿈 → 저장 안 함
+        self.store.get_expense(2)["memo"] = "고침"
+        self.assertTrue(cli.run(cli.build_parser().parse_args(["io", "restore", p]), self.cfg, self.store,
+                                out.append))                          # 복원은 자료를 바꿈 → 저장
+        self.assertEqual(out, [f"백업했습니다: {p} (지출 5건, 회원 4명)", f"복원했습니다: {p} (지출 5건, 회원 4명)"])
+        for line in out:
+            line.encode("cp949")
+
+
 class ImportCsvTest(StoreCase):
     """import_csv: CSV 가져오기, 열 이름 연결, 오류 줄 번호. 명부는 규격 2장의 S."""
 
