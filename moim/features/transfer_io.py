@@ -336,6 +336,10 @@ def _restore_plan(store, backup):
     lock_key = lambda locks: sorted((str(l.get("start")), str(l.get("end"))) for l in locks if isinstance(l, dict))
     if lock_key(store.data.get("locks", [])) != lock_key(backup.get("locks", [])):
         raise ValueError("확정 기간(locks)이 지금 자료와 백업에서 달라 복원할 수 없습니다(규약 6)")
+    locked_moves = lambda d: sorted(json.dumps(t, sort_keys=True, ensure_ascii=False) for t in d.get("transfers", [])
+                                    if isinstance(t, dict) and is_locked(store, t.get("date")))
+    if locked_moves(store.data) != locked_moves(backup):   # 확정한 정산 결과(잔액)가 바뀌지 않게
+        raise ValueError("확정 기간의 송금 기록(transfers)이 지금 자료와 백업에서 달라 복원할 수 없습니다")
     now = {e["id"]: e for e in store.data["expenses"]}
     old = {e["id"]: e for e in backup["expenses"] if isinstance(e, dict) and "id" in e}
     extra = sorted(set(old) - set(now))
@@ -361,7 +365,7 @@ def restore_all(store, path):
     - 백업 파일은 공통 모듈 Store 로 읽어 자료 파일 형식을 검사한다(없는 새 항목은 기본값으로 채움, 모르는 키는 그대로)
     - 파일이 없으면 OSError, 자료 파일 형식이 아니면 ValueError. 이때 지금 자료는 하나도 바꾸지 않는다
     - 디스크 저장은 명령 쪽(통합 실행)이 Store.save 로 한다. 그때 복원 직전 자료가 자동 백업으로 남는다
-    - 규약 6: 확정 기간이 다르거나 확정 기간의 지출(그 기간으로 옮겨지는 것 포함)이 바뀌면 ValueError
+    - 규약 6: 확정 기간이 다르거나 확정 기간의 지출(그 기간으로 옮겨지는 것 포함)·송금 기록이 바뀌면 ValueError
     - 규약 6-1·7: 지출은 지우지 않는다. 백업 뒤에 생긴 지출은 삭제 표시만 하고, 백업에만 있는 번호는 ValueError.
       이력(history)은 덮어쓰지 않고, 바뀐 지출마다 Store.record 로 A3 의 action(edit·delete·restore)을 남긴다
     - 명부·회비 입금·송금·반복 지출 등 다른 항목은 백업대로. next_id 는 지금과 백업 중 큰 값(번호를 다시 쓰지 않게)

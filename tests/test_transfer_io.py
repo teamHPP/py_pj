@@ -746,6 +746,20 @@ class BackupRestoreTest(ExportData):
             self.assertEqual(self.store.data, before)                  # 거부하면 아무것도 안 바뀜
             self.store.data = saved
 
+    def test_restore_keeps_locked_transfers(self):
+        # 확정 기간의 송금 기록이 바뀌면 확정한 잔액이 바뀌므로 거부, 확정 밖 송금은 백업대로
+        p = self.path("full.json")
+        self.store.data["locks"].append({"start": "2026-11-01", "end": "2026-11-30"})
+        transfer_io.backup_all(self.store, p)
+        self.store.data["transfers"].append({"date": "2026-11-20", "from": "이", "to": "김", "amount": 3000})
+        before = copy.deepcopy(self.store.data)
+        with self.assertRaisesRegex(ValueError, "송금 기록"):
+            transfer_io.restore_all(self.store, p)
+        self.assertEqual(self.store.data, before)
+        self.store.data["transfers"] = [{"date": "2026-12-05", "from": "이", "to": "김", "amount": 3000}]
+        transfer_io.restore_all(self.store, p)
+        self.assertEqual(self.store.data["transfers"], [])
+
     def test_backup_only_id_is_other_group(self):
         p = self.path("full.json")
         transfer_io.backup_all(self.store, p)
