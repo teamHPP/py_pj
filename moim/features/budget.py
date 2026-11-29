@@ -134,7 +134,7 @@ def forecast(store, month, today):
     """지금 속도로 쓰면 월말 합계가 얼마가 되는지. (오늘까지 지출 / 지난 일수) x 그달 일수.
 
     - month: "YYYY-MM", today: 날짜(None 이면 오늘). 지난 일수는 1일부터 today 까지(양끝 포함, 규약 3)
-    - 오늘까지 지출은 period_total(19) 로만 센다(삭제 제외). 결과는 원 단위로 사사오입(규약 2)
+    - 오늘까지 지출은 period_total(19) 로만 센다(삭제 제외). 결과는 원 단위로 사사오입(규약 1장 금액)
     - today 가 그달 1일보다 앞이면 아직 쓴 것이 없으므로 0. 말일보다 뒤면 그달 실제 합계
     - 돌려주는 값: 원 단위 int. 잘못된 month·today 는 ValueError. Store 는 바꾸지 않는다
     """
