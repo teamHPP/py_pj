@@ -14,7 +14,7 @@ from moim.common.ledger import insert
 from moim.common.queries import expense_shares, expenses_in, is_locked, member_shares
 from moim.common.store import EMPTY, Store
 from moim.features.settle import (add_recurring, balance_sum, balances, lock_period, minimal_transfers,
-                                  record_transfer, run_recurring)
+                                  record_transfer, run_recurring, statement)
 
 KIM, LEE, PARK = NAMES
 
@@ -615,6 +615,20 @@ class SettleCommandTest(StoreCase):
         changed, text = self.run_cmd(["settle", "transfers", "--month", "2026-11"])
         self.assertEqual(text, f"{PARK} -> {KIM} 3,000원")   # 남은 송금만
 
+    def test_statement_command(self):
+        self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
+                                            "members": list(NAMES), "memo": "회의 후 저녁", "deleted": False})
+        changed, text = self.run_cmd(["settle", "statement", LEE, "--month", "2026-11"])
+        self.assertFalse(changed)   # 조회만 하므로 저장하지 않음
+        lines = text.splitlines()
+        self.assertEqual(lines[0], f"{LEE} 정산 내역서: 2026-11-01 ~ 2026-11-30")
+        self.assertIn("2026-11-12  1     회의 후 저녁", text)
+        self.assertTrue(lines[-2].startswith("합계") and lines[-2].endswith("3,000"))
+        self.assertEqual(lines[-1], "낸 돈 0원 - 부담할 돈 3,000원 + 보낸 송금 0원 - 받은 송금 0원 = 잔액 -3,000원")
+        text.encode("cp949")
+        changed, text = self.run_cmd(["settle", "statement", LEE, "--month", "2026-12"])
+        self.assertIn(f"{LEE}님이 부담한 지출이 없습니다", text)
+
     def test_lock_command_saves_period(self):
         self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
                                             "members": list(NAMES), "deleted": False})
@@ -879,6 +893,56 @@ class RecordTransferTest(StoreCase):
             record_transfer(self.store, "2026-11-30", LEE, KIM, 3000)
         self.assertEqual(self.store.data["transfers"], [])
         self.assertEqual(record_transfer(self.store, "2026-12-01", LEE, KIM, 3000)["date"], "2026-12-01")
+
+
+class StatementTest(StoreCase):
+    """statement: 정산 내역서 [(날짜, 번호, 메모, 지출 금액, 내 부담액)]."""
+
+    def put(self, eid, date, amount, members, payer=KIM, memo="", **kw):
+        self.store.data["expenses"].append(dict({"id": eid, "date": date, "payer": payer, "amount": amount,
+                                                 "members": members, "memo": memo, "deleted": False}, **kw))
+
+    def setUp(self):
+        super().setUp()
+        self.put(1, "2026-11-12", 9000, list(NAMES), memo="회의 후 저녁")
+        self.put(2, "2026-11-20", 10001, list(NAMES), memo="대관", weights={KIM: 2})   # 2:1:1 가중치 분담
+        self.put(3, "2026-11-25", 5000, [KIM, PARK], payer=LEE, memo="택시")           # 이서연은 낸 사람만
+        self.put(4, "2026-11-30", 100, list(NAMES), payer=LEE)                         # 나머지 1원, 메모 없음
+        self.put(5, "2026-11-18", 7000, list(NAMES), deleted=True)                     # 삭제
+        self.put(6, "2026-12-01", 3000, list(NAMES))                                   # 기간 밖
+
+    def test_rows_in_date_order(self):
+        self.assertEqual(statement(self.store, "2026-11-01", "2026-11-30", LEE), [
+            ("2026-11-12", 1, "회의 후 저녁", 9000, 3000),
+            ("2026-11-20", 2, "대관", 10001, 2500),
+            ("2026-11-30", 4, "", 100, 34)])            # 낸 사람이 참여자이면 나머지 1원을 먼저 받음
+
+    def test_weighted_share(self):
+        # 가중치 분담(확장 필수): 비율 2:1:1, 나머지 1원은 낸 사람(김민수) 먼저
+        rows = statement(self.store, "2026-11-20", "2026-11-20", KIM)
+        self.assertEqual(rows, [("2026-11-20", 2, "대관", 10001, 5001)])
+        self.assertEqual([statement(self.store, "2026-11-20", "2026-11-20", n)[0][4] for n in NAMES],
+                         [5001, 2500, 2500])
+
+    def test_sum_matches_owed(self):
+        rows = balances(self.store, "2026-11-01", "2026-11-30")
+        for name in NAMES:
+            with self.subTest(name=name):
+                self.assertEqual(sum(r[4] for r in statement(self.store, "2026-11-01", "2026-11-30", name)),
+                                 rows[name]["owed"])
+
+    def test_no_period_limit_and_empty(self):
+        self.assertEqual([r[1] for r in statement(self.store, None, None, PARK)], [1, 2, 3, 4, 6])
+        self.assertEqual(statement(self.store, "2026-10-01", "2026-10-31", KIM), [])
+
+    def test_bad_input_raises_and_store_unchanged(self):
+        before = copy.deepcopy(self.store.data)
+        for person, start, end in (("없는사람", "2026-11-01", "2026-11-30"), (None, "2026-11-01", "2026-11-30"),
+                                   (KIM, "2026-11-30", "2026-11-01"), (KIM, "2026-11-31", "2026-11-30")):
+            with self.subTest(person=person, start=start), self.assertRaises(ValueError):
+                statement(self.store, start, end, person)
+        statement(self.store, "2026-11-01", "2026-11-30", KIM)
+        self.assertEqual(self.store.data, before)
 
 if __name__ == "__main__":
     unittest.main()
