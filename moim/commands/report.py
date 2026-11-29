@@ -31,6 +31,10 @@ def add_parser(sub, period_args):
     s.add_argument("--max", dest="max_amount", help="최대 금액(포함), 예: 30000")
     s.add_argument("--word", help="메모에 들어 있는 낱말")
 
+    s = grp.add_parser("top", help="가장 많이 쓴 날과 큰 지출 상위 N개(기간을 안 주면 전체)")
+    period_args(s)
+    s.add_argument("-n", type=int, default=5, help="상위 몇 개(기본 5)")
+
     return grp
 
 
@@ -61,6 +65,11 @@ def run(c, args, cfg, store, out):
         high = None if args.max_amount is None else money.to_won(args.max_amount)
         items = report.search(store, start, end, person=args.person, min_amount=low, max_amount=high, word=args.word)
         out(report.search_report(items))
+        return False
+
+    if c == "top":
+        start, end = _search_range(args)
+        out(report.top_report(store, start, end, args.n))
         return False
 
     out(f"아직 만들지 않은 명령입니다: {GROUP} {c or ''}".rstrip())

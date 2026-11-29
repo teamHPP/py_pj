@@ -90,11 +90,51 @@ def week_totals(store, start, end):
 
 
 def top_expenses(store, start, end, n=5):
-    raise NotImplementedError("이 함수를 구현한다")
+    """기간 안에서 금액이 가장 큰 지출 n 개(큰 순서). 금액이 같으면 날짜·번호가 앞선 지출이 먼저.
+
+    - 지출은 expenses_in(05) 으로 고른다(양끝 포함, 삭제 제외, 복사본). start·end 가 None 이면 그쪽은 제한 없음
+    - 지출이 n 개보다 적으면 있는 만큼, 없으면 []
+    - n 은 1 이상의 정수. 잘못된 n·날짜, 시작일 > 끝일(직접 확인)은 ValueError. Store 는 바꾸지 않는다
+    """
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError(f"상위 몇 개(n)는 1 이상의 정수여야 합니다: {n!r}")
+    _check_period(start, end)
+    items = expenses_in(store, start, end)               # 이미 (날짜, 번호) 순서
+    return sorted(items, key=lambda e: -e["amount"])[:n]  # 안정 정렬이라 같은 금액은 (날짜, 번호) 순서 유지
 
 
 def biggest_day(store, start, end):
-    raise NotImplementedError("이 함수를 구현한다")
+    """기간 안에서 가장 많이 쓴 날. 돌려주는 값: ("YYYY-MM-DD", 그날 합계) 또는 지출이 없으면 None.
+
+    - 날마다 expenses_in(05) 으로 고른 지출의 금액을 더한다(삭제 제외). 합계가 같은 날이 여럿이면 가장 이른 날
+    - 잘못된 날짜·시작일 > 끝일(직접 확인)은 ValueError. Store 는 바꾸지 않는다
+    """
+    _check_period(start, end)
+    by_day = {}
+    for e in expenses_in(store, start, end):            # 날짜 순서라 같은 합계면 이른 날이 먼저 남는다
+        by_day[e["date"]] = by_day.get(e["date"], 0) + e["amount"]
+    if not by_day:
+        return None
+    day = max(by_day, key=by_day.get)
+    return day, by_day[day]
+
+
+def top_report(store, start, end, n=5):
+    """가장 많이 쓴 날 한 줄과 큰 지출 상위 n 개 표 글. 명령 `report top` 이 찍는다. 지출이 없으면 안내 한 줄."""
+    items = top_expenses(store, start, end, n)
+    if not items:
+        return "이 기간에 지출이 없습니다"
+    day, amount = biggest_day(store, start, end)
+    rows = [[str(rank), str(e["id"]), e["date"], e["payer"], e["amount"], category_of(e), e.get("memo") or ""]
+            for rank, e in enumerate(items, 1)]
+    body = table(["순위", "번호", "날짜", "낸 사람", "금액", "분류", "메모"], rows, numeric={0, 1, 4})
+    return f"가장 많이 쓴 날: {day} ({money.fmt(amount)}원)\n\n큰 지출 상위 {len(items)}개\n{body}"
+
+
+def _check_period(start, end):
+    """시작일 > 끝일을 부르기 전에 직접 확인한다(규격 1장 ⚠). 한쪽이 None 이면 제한 없음."""
+    if start is not None and end is not None and dates.parse(start) > dates.parse(end):
+        raise ValueError(f"시작일이 끝일보다 늦습니다: {dates.fmt(start)} > {dates.fmt(end)}")
 
 
 def month_report(store, month):
