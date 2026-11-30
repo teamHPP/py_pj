@@ -4,8 +4,9 @@
 정산(settle show) → 내보내기(io export-csv·verify)를 실제 CLI 명령으로 이어서 실행해,
 보고서 합계·정산표 낸 돈 합계·내보낸 파일 합계가 모두 같은지 확인한다(완성 지표).
 
-기본 필수만으로 도는 시나리오다. 아직 merge 안 된 확장 기능(report search, settle
-minimal_transfers, budget import_bank, transfer_io backup/restore)은 쓰지 않는다.
+이은경 리뷰(#82) 제안 반영: settle transfers(minimal_transfers) 목록대로 송금하면
+사람마다 잔액이 0이 되는지, 그리고 월말·월초 경계 지출까지 넣어도 세 합계와 잔액 합이
+맞는지(공고문 "월말 경계" 문제 상황)를 추가로 확인한다.
 """
 
 import unittest
@@ -97,6 +98,49 @@ class IntegrationScenarioTest(StoreCase):
         self.assertEqual(settle_total, 12000)
         self.assertTrue(same)
         self.assertEqual(file_sum, 12000)
+
+    def test_settlement_via_minimal_transfers_zeroes_balance(self):
+        # 이은경 리뷰 제안: minimal_transfers 목록대로 송금을 기록하면 사람마다 잔액이 0이 돼야 한다
+        path = self.path("expenses.csv")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(f"2026-11-02,{KIM},30000,{KIM};{LEE};{PARK}\n2026-11-10,{LEE},9000,{LEE};{PARK}\n")
+        self.run_cmd("exp", "import-lines", path)
+
+        rows = settle.balances(self.store, START, END)
+        self.assertEqual(settle.balance_sum(rows), 0)
+        changed, out = self.run_cmd("settle", "transfers", "--month", MONTH)
+        self.assertFalse(changed)   # settle transfers는 조회만, 저장 안 함
+        for frm, to, amount in settle.minimal_transfers(rows):
+            settle.record_transfer(self.store, END, frm, to, amount)
+
+        rows_after = settle.balances(self.store, START, END)
+        for name, row in rows_after.items():
+            self.assertEqual(row["balance"], 0, f"{name} 잔액이 0이 아님: {row}")
+
+    def test_month_boundary_totals_still_match(self):
+        # 이은경 리뷰 제안: 월말·월초 경계 지출까지 넣어도 세 합계와 잔액 합이 맞아야 한다(공고문 월말 경계 문제)
+        path = self.path("expenses.csv")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(
+                f"2026-10-31,{KIM},5000,{KIM};{LEE}\n"    # 10월: 빠져야 함
+                f"2026-11-01,{LEE},7000,{LEE};{PARK}\n"   # 11월 1일: 포함
+                f"2026-11-30,{PARK},9000,{KIM};{PARK}\n"  # 11월 말일: 포함
+                f"2026-12-01,{KIM},11000,{KIM};{LEE}\n"   # 12월: 빠져야 함
+            )
+        self.run_cmd("exp", "import-lines", path)
+
+        report_total = period_total(self.store, START, END)
+        rows = settle.balances(self.store, START, END)
+        settle_total = sum(r["paid"] for r in rows.values())
+        export_path = self.path("export.csv")
+        self.run_cmd("io", "export-csv", export_path, "--month", MONTH)
+        same, file_sum, record_sum = transfer_io.verify_export(self.store, export_path, START, END)
+
+        self.assertEqual(report_total, 7000 + 9000)
+        self.assertEqual(settle_total, report_total)
+        self.assertEqual(record_sum, report_total)
+        self.assertTrue(same)
+        self.assertEqual(settle.balance_sum(rows), 0)
 
 
 if __name__ == "__main__":
