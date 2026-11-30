@@ -138,6 +138,51 @@ class LogTest(CliCase):
         self.assertFalse(os.path.exists(os.path.join(self.dir, "logs")))
 
 
+class RecoverTest(CliCase):
+    """자료 파일이 깨졌으면 설정의 backup_dir 에서 마지막 정상 백업으로 복구(Store.recover)하고 안내한다."""
+
+    def pay_twice(self):
+        for date in ("2026-11-02", "2026-11-03"):   # 두 번째 저장 때 백업 = 입금 1건(20,000원)인 자료
+            self.main("budget", "pay", "이서연", "20000", "--date", date)
+
+    def corrupt(self):
+        with open(self.data, "w", encoding="utf-8") as f:
+            f.write('{"members": [')
+
+    def test_recovers_and_continues(self):
+        self.pay_twice()
+        self.corrupt()
+        code, out, err = self.main("budget", "balance")
+        self.assertEqual((code, out), (0, ["모임 통장 잔고: 20,000원"]))   # 복구한 자료로 명령을 이어 감
+        self.assertTrue(err[0].startswith("자료 파일이 깨져서 마지막 정상 백업으로 복구했습니다: "))
+        self.assertIn(os.path.join(self.dir, "backup"), err[0])
+        broken = [n for n in os.listdir(self.dir) if n.startswith("data.json.broken.")]
+        self.assertEqual(err[1], f"깨진 파일은 옆에 남겼습니다: {os.path.join(self.dir, broken[0])}")
+        self.assertEqual(len(self.saved()["payments"]), 1)                 # 주 자료 파일도 복구됨
+        with open(os.path.join(self.dir, "logs", dt.date.today().strftime("%Y-%m-%d") + ".log"),
+                  encoding="utf-8") as f:
+            self.assertIn(" WARNING 자료 파일 복구: ", f.read())
+
+    def test_no_good_backup(self):
+        self.corrupt()
+        code, out, err = self.main("budget", "balance")
+        self.assertEqual((code, out, len(err)), (1, [], 1))
+        self.assertTrue(err[0].startswith(f"오류: 자료 파일이 깨졌고 복구할 정상 백업이 없습니다: {self.data} ("))
+        with open(self.data, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"members": [')                    # 원본 그대로
+
+    def test_backup_dir_from_config(self):
+        with open(self.config, "w", encoding="utf-8") as f:
+            json.dump({"backup_dir": "my_backup"}, f)
+        self.pay_twice()
+        self.assertEqual(len(os.listdir(os.path.join(self.dir, "my_backup"))), 2)   # 설정의 백업 폴더에 저장
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "backup")))
+        self.corrupt()
+        _, out, err = self.main("budget", "balance")
+        self.assertEqual(out, ["모임 통장 잔고: 20,000원"])
+        self.assertIn(os.path.join(self.dir, "my_backup"), err[0])
+
+
 class InitTest(unittest.TestCase):
     """python -m moim --config 경로 init: 기본 설정 파일(config.DEFAULT)을 만든다."""
 

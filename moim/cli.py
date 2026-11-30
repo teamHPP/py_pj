@@ -2,11 +2,12 @@
 
 지금 하는 일: 명령 묶음(moim/commands/*.py)을 붙이고, 설정을 읽고, 자료를 읽어 실행한 뒤 바뀌었으면 저장한다.
 오류는 "오류: 이유" 한 줄로 안내하고 종료 코드 1 을 돌려준다. init 은 기본 설정 파일을 만든다.
-실행한 명령과 오류는 설정의 log_dir 에 날짜별 로그(log.get_logger)로 남긴다(담당: 김정빈).
-더할 일: 자료 파일이 깨졌을 때 복구 안내.
+실행한 명령과 오류는 설정의 log_dir 에 날짜별 로그(log.get_logger)로 남긴다.
+자료 파일이 깨졌으면 Store.recover 로 마지막 정상 백업을 불러오고 안내한다(담당: 김정빈).
 """
 
 import argparse
+import glob
 import os
 import sys
 
@@ -49,6 +50,8 @@ def main(argv=None, out=None, err=None):
       Traceback 대신 "오류: 이유" 한 줄로 알리고 1 을 돌려준다. 이때 자료 파일은 저장하지 않는다
     - 설정을 읽은 뒤에는 실행한 명령("명령: …")과 오류("오류: …")를 log_dir 의 날짜별 로그에 남긴다.
       설정을 읽기 전(init, 설정 파일 오류)에는 로그 폴더를 모르므로 남기지 않는다
+    - 자료 파일이 깨졌으면 설정의 backup_dir 에서 마지막 정상 백업으로 복구하고(err 로 안내) 명령을 이어 간다.
+      정상 백업이 없으면 "오류: 자료 파일이 깨졌고 복구할 정상 백업이 없습니다: …"
     """
     out = out or safe_print
     err = err or (lambda text: safe_print(text, sys.stderr))
@@ -62,7 +65,7 @@ def main(argv=None, out=None, err=None):
         cfg = cfgmod.load(args.config)
         logger = log.get_logger(cfg.get("log_dir"))
         logger.info("명령: %s", " ".join(argv))
-        store = Store(cfg["data"]).load()
+        store = open_store(cfg, err, logger)
         if run(args, cfg, store, out):
             store.save()
     except (ValueError, OSError, NotImplementedError) as exc:
@@ -72,6 +75,26 @@ def main(argv=None, out=None, err=None):
         err(f"오류: {reason}")
         return 1
     return 0
+
+
+def open_store(cfg, err, logger):
+    """설정의 자료 파일·백업 폴더로 Store 를 읽는다. 깨졌으면(ValueError) Store.recover 로 복구하고 안내한다."""
+    store = Store(cfg["data"], cfg.get("backup_dir"))
+    try:
+        return store.load()
+    except ValueError as broken:
+        reason = error_reason(broken)
+    before = set(glob.glob(glob.escape(cfg["data"]) + ".broken.*"))
+    try:
+        store.recover()
+    except ValueError as exc:
+        raise ValueError(f"자료 파일이 깨졌고 {exc}: {cfg['data']} ({reason})") from None
+    left = sorted(set(glob.glob(glob.escape(cfg["data"]) + ".broken.*")) - before)
+    logger.warning("자료 파일 복구: %s ← %s (%s)", cfg["data"], store.recovered_from, reason)
+    err(f"자료 파일이 깨져서 마지막 정상 백업으로 복구했습니다: {store.recovered_from}")
+    if left:
+        err(f"깨진 파일은 옆에 남겼습니다: {left[-1]}")
+    return store
 
 
 def init(path, out):
