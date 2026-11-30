@@ -185,8 +185,33 @@ def statement(store, start, end, person):
 
 
 def exclude_member(store, eid, name):
-    """특정 지출에서 특정 사람을 뺀다(그 사람 몫을 남은 사람이 나눈다)."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """특정 지출에서 특정 사람을 뺀다(그 사람 몫을 남은 사람이 나눈다).
+
+    지출의 members 에서 그 사람을 빼고, 비율(weights)이 있으면 그 사람의 비율도 지운다(남은 비율이 없으면 None).
+    금액은 그대로라 부담액은 expense_shares(=money.split, 비율·나머지 1원 규약)로 남은 사람끼리 다시 나뉜다.
+    낸 사람은 참여자가 아니어도 되므로 낸 사람도 뺄 수 있다. 바꾸기 전·뒤를 Store.record("edit", …)로 이력에 남긴다(A3).
+    없는 번호, 삭제된 지출, 확정된 기간의 지출(규약 6), 참여자가 아닌 사람, 마지막 남은 참여자는 ValueError 이고
+    자료를 바꾸지 않는다. 돌려주는 값: 바꾼 지출의 복사본. 디스크 저장은 명령 쪽이 한다.
+    """
+    if isinstance(eid, bool):
+        raise ValueError(f"지출 번호가 잘못되었습니다: {eid!r}")
+    e = store.get_expense(eid)
+    if e.get("deleted", False):
+        raise ValueError(f"삭제된 지출입니다: {e['id']}번")
+    if is_locked(store, e["date"]):
+        raise ValueError(f"확정된 기간의 지출이라 바꿀 수 없습니다: {e['id']}번 {e['date']}")
+    if not isinstance(name, str) or name not in e["members"]:
+        raise ValueError(f"{e['id']}번 지출의 참여자가 아닙니다: {name}")
+    members = [m for m in e["members"] if m != name]
+    if not members:
+        raise ValueError(f"{e['id']}번 지출의 마지막 참여자는 뺄 수 없습니다(지출을 삭제하십시오): {name}")
+    weights = e.get("weights")
+    if weights:
+        weights = {m: w for m, w in weights.items() if m != name} or None
+    before = copy.deepcopy(e)
+    e["members"], e["weights"] = members, copy.deepcopy(weights)
+    store.record("edit", e["id"], before, copy.deepcopy(e))
+    return copy.deepcopy(e)
 
 
 def compare(old_rows, new_rows):

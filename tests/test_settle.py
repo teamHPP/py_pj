@@ -14,7 +14,7 @@ from moim.common.ledger import insert
 from moim.common.queries import expense_shares, expenses_in, is_locked, member_shares
 from moim.common.store import EMPTY, Store
 from moim.features.settle import (add_recurring, balance_sum, balances, lock_period, minimal_transfers,
-                                  compare, record_transfer, run_recurring, statement)
+                                  compare, exclude_member, record_transfer, run_recurring, statement)
 
 KIM, LEE, PARK = NAMES
 
@@ -648,6 +648,16 @@ class SettleCommandTest(StoreCase):
         _, text = self.run_cmd(["settle", "compare", "--month", "2027-03"])
         self.assertIn("두 기간 모두 정산할 지출이 없습니다", text)
 
+    def test_exclude_command(self):
+        self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
+                                            "members": list(NAMES), "deleted": False})
+        changed, text = self.run_cmd(["settle", "exclude", "1", PARK])
+        self.assertTrue(changed)    # 지출이 바뀌었으므로 저장
+        self.assertEqual(text, f"1번 지출에서 {PARK}님을 뺐습니다. 새 부담액: {KIM} 4,500원, {LEE} 4,500원")
+        text.encode("cp949")
+        with self.assertRaises(ValueError):
+            self.run_cmd(["settle", "exclude", "1", PARK])     # 이미 빠진 사람
+
     def test_lock_command_saves_period(self):
         self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
                                             "members": list(NAMES), "deleted": False})
@@ -1009,6 +1019,69 @@ class CompareTest(StoreCase):
                     compare(bad, {})
                 with self.assertRaises(ValueError):
                     compare({}, bad)
+
+
+class ExcludeMemberTest(StoreCase):
+    """exclude_member: 특정 지출에서 특정 사람을 빼고 그 몫을 남은 사람이 나눔(수정 이력에 남김)."""
+
+    def put(self, eid, amount=9000, members=None, payer=KIM, date="2026-11-12", **kw):
+        self.store.data["expenses"].append(dict({"id": eid, "date": date, "payer": payer, "amount": amount,
+                                                 "members": list(members or NAMES), "memo": "",
+                                                 "deleted": False}, **kw))
+        return self.store.data["expenses"][-1]
+
+    def test_share_moves_to_remaining_members(self):
+        self.put(1)
+        result = exclude_member(self.store, 1, PARK)
+        self.assertEqual(result["members"], [KIM, LEE])
+        self.assertEqual(expense_shares(result), {KIM: 4500, LEE: 4500})
+        rows = balances(self.store, "2026-11-01", "2026-11-30")
+        self.assertNotIn(PARK, rows)                          # 남은 지출이 없으면 정산에도 안 나옴
+        self.assertEqual((rows[KIM]["balance"], rows[LEE]["balance"]), (4500, -4500))
+        self.assertEqual(balance_sum(rows), 0)
+
+    def test_history_and_copy(self):
+        e = self.put(1)
+        result = exclude_member(self.store, 1, LEE)
+        h = self.store.data["history"][-1]
+        self.assertEqual((h["action"], h["id"]), ("edit", 1))
+        self.assertEqual(h["before"]["members"], list(NAMES))
+        self.assertEqual(h["after"]["members"], [KIM, PARK])
+        result["members"].append("바꿈")
+        self.assertEqual(e["members"], [KIM, PARK])           # 돌려준 값은 복사본
+
+    def test_weights_and_remainder(self):
+        self.put(1, amount=10001, payer=LEE, weights={KIM: 2, PARK: 3})
+        e = exclude_member(self.store, 1, PARK)
+        self.assertEqual(e["weights"], {KIM: 2})
+        self.assertEqual(expense_shares(e), {KIM: 6667, LEE: 3334})   # 2:1, 나머지 1원은 낸 사람(이서연) 먼저
+        e = exclude_member(self.store, 1, KIM)
+        self.assertIsNone(e["weights"])                       # 남은 비율이 없으면 None
+
+    def test_payer_can_be_excluded(self):
+        self.put(1)
+        e = exclude_member(self.store, 1, KIM)
+        self.assertEqual(expense_shares(e), {LEE: 4500, PARK: 4500})
+        rows = balances(self.store, "2026-11-01", "2026-11-30")
+        self.assertEqual((rows[KIM]["paid"], rows[KIM]["owed"], rows[KIM]["balance"]), (9000, 0, 9000))
+
+    def test_statement_drops_excluded_person(self):
+        self.put(1, memo="회의 후 저녁")
+        exclude_member(self.store, 1, PARK)
+        self.assertEqual(statement(self.store, "2026-11-01", "2026-11-30", PARK), [])
+        self.assertEqual(statement(self.store, "2026-11-01", "2026-11-30", LEE)[0][4], 4500)
+
+    def test_bad_cases_change_nothing(self):
+        self.put(1)
+        self.put(2, members=[KIM])
+        self.put(3, deleted=True)
+        self.put(4, date="2026-10-15")
+        self.store.data["locks"] = [{"start": "2026-10-01", "end": "2026-10-31"}]
+        before = copy.deepcopy(self.store.data)
+        for eid, name in ((9, PARK), (True, PARK), (1, "없는사람"), (1, None), (2, KIM), (3, PARK), (4, PARK)):
+            with self.subTest(eid=eid, name=name), self.assertRaises(ValueError):
+                exclude_member(self.store, eid, name)
+        self.assertEqual(self.store.data, before)
 
 if __name__ == "__main__":
     unittest.main()
