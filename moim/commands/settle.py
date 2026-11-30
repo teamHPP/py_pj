@@ -6,6 +6,7 @@ run 은 자료를 바꿨으면 True 를 돌려준다(통합 실행 틀이 그때
 """
 
 from ..common import cliutil, dates, textfmt
+from ..common.queries import expense_shares
 from ..features import settle
 
 GROUP = 'settle'
@@ -37,6 +38,9 @@ def add_parser(sub, period_args):
     cp = grp.add_parser("compare", help="이전 정산과 비교: 사람마다 이전 잔액·지금 잔액·차이")
     period_args(cp)
     cp.add_argument("--prev", help="비교할 이전 달 YYYY-MM(--month 만 주면 그 전달)")
+    ex = grp.add_parser("exclude", help="특정 지출에서 특정 사람 빼기(그 사람 몫을 남은 사람이 나눔)")
+    ex.add_argument("id", type=int, help="지출 번호")
+    ex.add_argument("name", help="뺄 사람")
     lk = grp.add_parser("lock", help="기간의 정산을 확정한다(잔액 합이 0일 때만)")
     period_args(lk)
     return grp
@@ -116,6 +120,11 @@ def run(c, args, cfg, store, out):
                           [[n, b, a, f"{d:+,}"] for n, (b, a, d) in diff.items()], numeric={1, 2, 3}))
         out("잔액이 양수면 받을 돈, 음수면 보낼 돈. 차이 = 지금 잔액 - 이전 잔액")
         return False
+    if c == "exclude":
+        e = settle.exclude_member(store, args.id, args.name)
+        shares = ", ".join(f"{n} {s:,}원" for n, s in expense_shares(e).items())
+        out(f"{e['id']}번 지출에서 {args.name}님을 뺐습니다. 새 부담액: {shares}")
+        return True
     if c == "lock":
         start, end = cliutil._period(args)
         lock = settle.lock_period(store, start, end)
