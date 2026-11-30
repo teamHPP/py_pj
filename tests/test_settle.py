@@ -14,7 +14,7 @@ from moim.common.ledger import insert
 from moim.common.queries import expense_shares, expenses_in, is_locked, member_shares
 from moim.common.store import EMPTY, Store
 from moim.features.settle import (add_recurring, balance_sum, balances, lock_period, minimal_transfers,
-                                  record_transfer, run_recurring, statement)
+                                  compare, record_transfer, run_recurring, statement)
 
 KIM, LEE, PARK = NAMES
 
@@ -629,6 +629,25 @@ class SettleCommandTest(StoreCase):
         changed, text = self.run_cmd(["settle", "statement", LEE, "--month", "2026-12"])
         self.assertIn(f"{LEE}님이 부담한 지출이 없습니다", text)
 
+    def test_compare_command(self):
+        for eid, date, payer in ((1, "2026-10-12", KIM), (2, "2026-11-12", LEE)):
+            self.store.data["expenses"].append({"id": eid, "date": date, "payer": payer, "amount": 9000,
+                                                "members": list(NAMES), "deleted": False})
+        changed, text = self.run_cmd(["settle", "compare", "--month", "2026-11"])   # --prev 없으면 전달
+        self.assertFalse(changed)   # 조회만 하므로 저장하지 않음
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "정산 비교: 이전 2026-10-01 ~ 2026-10-31 / 지금 2026-11-01 ~ 2026-11-30")
+        self.assertEqual(lines[3].split(), [KIM, "6,000", "-3,000", "-9,000"])
+        self.assertEqual(lines[4].split(), [LEE, "-3,000", "6,000", "+9,000"])
+        self.assertEqual(lines[5].split(), [PARK, "-3,000", "-3,000", "+0"])
+        text.encode("cp949")
+        _, text = self.run_cmd(["settle", "compare", "--month", "2026-11", "--prev", "2026-09"])
+        self.assertIn("이전 2026-09-01 ~ 2026-09-30", text)
+        with self.assertRaises(ValueError):    # --start/--end 만 주면 이전 기간을 알 수 없음
+            self.run_cmd(["settle", "compare", "--start", "2026-11-01", "--end", "2026-11-30"])
+        _, text = self.run_cmd(["settle", "compare", "--month", "2027-03"])
+        self.assertIn("두 기간 모두 정산할 지출이 없습니다", text)
+
     def test_lock_command_saves_period(self):
         self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
                                             "members": list(NAMES), "deleted": False})
@@ -943,6 +962,53 @@ class StatementTest(StoreCase):
                 statement(self.store, start, end, person)
         statement(self.store, "2026-11-01", "2026-11-30", KIM)
         self.assertEqual(self.store.data, before)
+
+
+class CompareTest(StoreCase):
+    """compare: 이전 정산과 비교 {이름: (이전 잔액, 지금 잔액, 차이)}."""
+
+    @staticmethod
+    def rows(**balances):
+        return {n: {"balance": b} for n, b in balances.items()}
+
+    def test_difference_and_order(self):
+        result = compare(self.rows(A=-3000, B=6000, C=-3000), self.rows(C=500, A=0, D=-500))
+        self.assertEqual(result, {"A": (-3000, 0, 3000), "B": (6000, 0, -6000), "C": (-3000, 500, 3500),
+                                  "D": (0, -500, -500)})
+        self.assertEqual(list(result), ["A", "B", "C", "D"])   # 이전 순서, 그다음 새로 나온 사람
+
+    def test_before_and_after_partial_settlement(self):
+        # 같은 기간을 송금 기록(부분 정산) 전후로 비교하면 보낸 만큼 잔액이 0 쪽으로 움직인다
+        self.store.data["expenses"].append({"id": 1, "date": "2026-11-12", "payer": KIM, "amount": 9000,
+                                            "members": list(NAMES), "deleted": False})
+        before = balances(self.store, "2026-11-01", "2026-11-30")
+        record_transfer(self.store, "2026-11-20", LEE, KIM, 3000)
+        after = balances(self.store, "2026-11-01", "2026-11-30")
+        self.assertEqual(compare(before, after), {KIM: (6000, 3000, -3000), LEE: (-3000, 0, 3000),
+                                                  PARK: (-3000, -3000, 0)})
+
+    def test_differences_sum_to_zero_between_settlements(self):
+        for eid, date, amount in ((1, "2026-10-05", 9000), (2, "2026-11-05", 10001)):
+            self.store.data["expenses"].append({"id": eid, "date": date, "payer": LEE, "amount": amount,
+                                                "members": list(NAMES), "weights": {KIM: 2}, "deleted": False})
+        result = compare(balances(self.store, "2026-10-01", "2026-10-31"),
+                         balances(self.store, "2026-11-01", "2026-11-30"))
+        self.assertEqual(sum(d for _, _, d in result.values()), 0)   # 두 정산 모두 잔액 합 0
+
+    def test_empty_and_inputs_unchanged(self):
+        self.assertEqual(compare({}, {}), {})
+        old, new = self.rows(A=1, B=-1), self.rows(A=2, B=-2)
+        snapshot = copy.deepcopy((old, new))
+        compare(old, new)
+        self.assertEqual((old, new), snapshot)
+
+    def test_bad_rows_raise(self):
+        for bad in (None, [], {"A": 5}, {"A": {}}, {"A": {"balance": 1.5}}, {"A": {"balance": True}}):
+            with self.subTest(rows=bad):
+                with self.assertRaises(ValueError):
+                    compare(bad, {})
+                with self.assertRaises(ValueError):
+                    compare({}, bad)
 
 if __name__ == "__main__":
     unittest.main()

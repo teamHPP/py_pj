@@ -34,6 +34,9 @@ def add_parser(sub, period_args):
     st = grp.add_parser("statement", help="정산 내역서: 그 사람이 어떤 지출에 얼마를 부담했는지")
     st.add_argument("person")
     period_args(st)
+    cp = grp.add_parser("compare", help="이전 정산과 비교: 사람마다 이전 잔액·지금 잔액·차이")
+    period_args(cp)
+    cp.add_argument("--prev", help="비교할 이전 달 YYYY-MM(--month 만 주면 그 전달)")
     lk = grp.add_parser("lock", help="기간의 정산을 확정한다(잔액 합이 0일 때만)")
     period_args(lk)
     return grp
@@ -95,6 +98,23 @@ def run(c, args, cfg, store, out):
         r = settle.balances(store, start, end)[args.person]
         out(f"낸 돈 {r['paid']:,}원 - 부담할 돈 {r['owed']:,}원 + 보낸 송금 {r['sent']:,}원 "
             f"- 받은 송금 {r['received']:,}원 = 잔액 {r['balance']:,}원")
+        return False
+    if c == "compare":
+        start, end = cliutil._period(args)
+        if args.prev:
+            p_start, p_end = dates.month_range(*dates.parse_month(args.prev))
+        elif args.month:
+            p_start, p_end = dates.month_range(*dates.prev_month(*dates.parse_month(args.month)))
+        else:
+            raise ValueError("비교할 이전 달을 지정하십시오(--prev YYYY-MM)")
+        diff = settle.compare(settle.balances(store, p_start, p_end), settle.balances(store, start, end))
+        if not diff:
+            out(f"{p_start} ~ {p_end}, {start} ~ {end} 두 기간 모두 정산할 지출이 없습니다")
+            return False
+        out(f"정산 비교: 이전 {p_start} ~ {p_end} / 지금 {start} ~ {end}")
+        out(textfmt.table(["이름", "이전 잔액", "지금 잔액", "차이"],
+                          [[n, b, a, f"{d:+,}"] for n, (b, a, d) in diff.items()], numeric={1, 2, 3}))
+        out("잔액이 양수면 받을 돈, 음수면 보낼 돈. 차이 = 지금 잔액 - 이전 잔액")
         return False
     if c == "lock":
         start, end = cliutil._period(args)
