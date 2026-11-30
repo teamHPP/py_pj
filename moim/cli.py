@@ -1,8 +1,9 @@
 """통합 실행 틀(최소판). 팀 공동 작업 "통합 실행" 담당이 완성한다.
 
 지금 하는 일: 명령 묶음(moim/commands/*.py)을 붙이고, 설정을 읽고, 자료를 읽어 실행한 뒤 바뀌었으면 저장한다.
-오류는 "오류: 이유" 한 줄로 안내하고 종료 코드 1 을 돌려준다. init 은 기본 설정 파일을 만든다(담당: 김정빈).
-더할 일: 로그 남기기, 자료 파일이 깨졌을 때 복구 안내.
+오류는 "오류: 이유" 한 줄로 안내하고 종료 코드 1 을 돌려준다. init 은 기본 설정 파일을 만든다.
+실행한 명령과 오류는 설정의 log_dir 에 날짜별 로그(log.get_logger)로 남긴다(담당: 김정빈).
+더할 일: 자료 파일이 깨졌을 때 복구 안내.
 """
 
 import argparse
@@ -11,6 +12,7 @@ import sys
 
 from .commands import budget, categorize, expenses, members, report, settle, transfer_io
 from .common import config as cfgmod
+from .common import log
 from .common.store import Store
 
 COMMANDS = [members, expenses, categorize, report, settle, budget, transfer_io]
@@ -45,20 +47,29 @@ def main(argv=None, out=None, err=None):
     - out: 결과 한 줄을 받는 함수(없으면 화면), err: 오류 안내를 받는 함수(없으면 표준 오류)
     - 잘못된 입력·파일 문제(ValueError·OSError)와 아직 만들지 않은 기능(NotImplementedError)은
       Traceback 대신 "오류: 이유" 한 줄로 알리고 1 을 돌려준다. 이때 자료 파일은 저장하지 않는다
+    - 설정을 읽은 뒤에는 실행한 명령("명령: …")과 오류("오류: …")를 log_dir 의 날짜별 로그에 남긴다.
+      설정을 읽기 전(init, 설정 파일 오류)에는 로그 폴더를 모르므로 남기지 않는다
     """
     out = out or safe_print
     err = err or (lambda text: safe_print(text, sys.stderr))
+    argv = sys.argv[1:] if argv is None else list(argv)
     args = build_parser().parse_args(argv)
+    logger = None
     try:
         if args.group == "init":
             init(args.config, out)
             return 0
         cfg = cfgmod.load(args.config)
+        logger = log.get_logger(cfg.get("log_dir"))
+        logger.info("명령: %s", " ".join(argv))
         store = Store(cfg["data"]).load()
         if run(args, cfg, store, out):
             store.save()
     except (ValueError, OSError, NotImplementedError) as exc:
-        err(f"오류: {error_reason(exc)}")
+        reason = error_reason(exc)
+        if logger is not None:
+            logger.error("오류: %s", reason)
+        err(f"오류: {reason}")
         return 1
     return 0
 
