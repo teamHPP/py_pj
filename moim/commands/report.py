@@ -35,7 +35,17 @@ def add_parser(sub, period_args):
     period_args(s)
     s.add_argument("-n", type=int, default=5, help="상위 몇 개(기본 5)")
 
+    for name in ("month", "period", "months", "search", "top"):
+        grp.choices[name].add_argument("--save", metavar="파일.txt", help="화면에 찍은 보고서를 텍스트 파일로도 저장")
+
     return grp
+
+
+def _show(text, args, out):
+    """보고서 글을 찍고, --save 가 있으면 같은 글을 텍스트 파일로 저장한다(자료는 바꾸지 않음)."""
+    out(text)
+    if args.save:
+        out(f"보고서를 저장했습니다: {report.save_report(text, args.save)}")
 
 
 def _search_range(args):
@@ -47,16 +57,16 @@ def _search_range(args):
 
 def run(c, args, cfg, store, out):
     if c == "month":
-        out(report.month_report(store, args.month))
+        _show(report.month_report(store, args.month), args, out)
         return False
 
     if c == "period":
         start, end = cliutil._period(args)
-        out(report.period_report(store, start, end))
+        _show(report.period_report(store, start, end), args, out)
         return False
 
     if c == "months":
-        out(report.monthly_report(store, args.start_month, args.end_month))
+        _show(report.monthly_report(store, args.start_month, args.end_month), args, out)
         return False
 
     if c == "search":
@@ -64,12 +74,12 @@ def run(c, args, cfg, store, out):
         low = None if args.min_amount is None else money.to_won(args.min_amount)
         high = None if args.max_amount is None else money.to_won(args.max_amount)
         items = report.search(store, start, end, person=args.person, min_amount=low, max_amount=high, word=args.word)
-        out(report.search_report(items))
+        _show(report.search_report(items), args, out)
         return False
 
     if c == "top":
         start, end = _search_range(args)
-        out(report.top_report(store, start, end, args.n))
+        _show(report.top_report(store, start, end, args.n), args, out)
         return False
 
     out(f"아직 만들지 않은 명령입니다: {GROUP} {c or ''}".rstrip())

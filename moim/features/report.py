@@ -10,6 +10,7 @@
 """
 
 import os
+import tempfile
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..common import dates, money
@@ -198,8 +199,31 @@ def _report_text(title, summary, compare=""):
 
 
 def save_report(text, path):
-    """보고서를 텍스트 파일(.txt)로 저장한다."""
-    raise NotImplementedError("이 함수를 구현한다")
+    """보고서를 텍스트 파일(.txt)로 저장한다.
+
+    - 화면에 찍은 글 그대로 저장하고 끝에 줄바꿈 하나를 붙인다. 같은 이름의 파일이 있으면 덮어쓴다
+    - 인코딩은 UTF-8(BOM 포함)이라 Windows 메모장에서도 한글이 깨지지 않는다(export_csv 와 같은 방식)
+    - 임시 파일에 쓴 뒤 바꿔 끼워, 저장 도중 멈춰도 기존 파일이 깨지지 않는다(save_rules 와 같은 방식). 폴더가 없으면 만든다
+    - 돌려주는 값: 저장한 파일의 절대 경로
+    - text 가 str 이 아니거나 path 가 .txt 로 끝나지 않으면 ValueError. 파일을 쓰다 생긴 오류는 OSError 그대로
+    """
+    if not isinstance(text, str):
+        raise ValueError(f"보고서 내용은 문자열이어야 합니다: {type(text).__name__}")
+    if not isinstance(path, (str, os.PathLike)) or not os.fspath(path).lower().endswith(".txt"):
+        raise ValueError(f"보고서 파일 이름은 .txt 로 끝나야 합니다: {path!r}")
+    target = os.path.abspath(os.fspath(path))
+    folder = os.path.dirname(target)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".report-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
+            f.write(text if text.endswith("\n") else text + "\n")
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return target
 
 
 def search(store, start=None, end=None, person=None, min_amount=None, max_amount=None, word=None):
