@@ -434,12 +434,13 @@ class BudgetCommands(StoreCase):
         self.spend("2026-11-12", 30000)
         changed, out = self.run_cmd(["budget", "status", "--month", "2026-11"])
         self.assertFalse(changed)   # 조회만 하므로 저장하지 않음
-        self.assertEqual(out, ["2026-11 예산 100,000원 / 지출 30,000원", "남은 금액: 70,000원"])
+        self.assertEqual(out, ["2026-11 예산 100,000원 / 지출 30,000원", "남은 금액: 70,000원",
+                               "  식비: 예산 50,000원 / 지출 0원 / 남은 금액 50,000원"])   # 분류별 예산 줄
 
     def test_status_over(self):
         self.spend("2026-11-12", 100001)
         changed, out = self.run_cmd(["budget", "status", "--month", "2026-11"])
-        self.assertEqual(out[-1], "예산을 1원 넘었습니다")
+        self.assertEqual(out[1], "예산을 1원 넘었습니다")
 
     def test_status_defaults_to_this_month(self):
         changed, out = self.run_cmd(["budget", "status"])
