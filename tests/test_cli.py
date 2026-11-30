@@ -93,6 +93,48 @@ class MainTest(unittest.TestCase):
                 self.main("budget", "balance")
 
 
+class InitTest(unittest.TestCase):
+    """python -m moim --config 경로 init: 기본 설정 파일(config.DEFAULT)을 만든다."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.config = os.path.join(self.dir, "sample", "config.json")   # 아직 없는 폴더
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def main(self, *argv):
+        out, err = [], []
+        return cli.main(["--config", self.config, *argv], out=out.append, err=err.append), out, err
+
+    def test_creates_default_config(self):
+        code, out, err = self.main("init")
+        self.assertEqual((code, err), (0, []))
+        self.assertEqual(out[0], f"설정 파일을 만들었습니다: {self.config}")
+        self.assertIn("월 예산(budget.monthly)", out[1])
+        with open(self.config, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), cli.cfgmod.DEFAULT)
+        self.assertEqual(os.listdir(os.path.dirname(self.config)), ["config.json"])   # 자료 파일은 안 만듦
+
+    def test_existing_file_is_not_overwritten(self):
+        os.makedirs(os.path.dirname(self.config))
+        with open(self.config, "w", encoding="utf-8") as f:
+            f.write('{"group": "AI 동아리"}')
+        code, out, err = self.main("init")
+        self.assertEqual((code, out), (1, []))
+        self.assertEqual(err, [f"오류: 이미 있습니다: {self.config} (덮어쓰지 않습니다)"])
+        with open(self.config, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"group": "AI 동아리"}')
+
+    def test_commands_after_init(self):
+        self.main("init")
+        code, out, err = self.main("budget", "balance")     # 기본 설정으로 바로 쓸 수 있는 명령
+        self.assertEqual((code, out), (0, ["모임 통장 잔고: 0원"]))
+        code, _, err = self.main("budget", "status", "--month", "2026-11")   # 정하지 않은 값은 한 줄 안내
+        self.assertEqual(code, 1)
+        self.assertEqual(err, ['오류: 설정 파일에 월 예산이 없습니다("budget": {"monthly": 원})'])
+
+
 class SafePrintTest(unittest.TestCase):
     def test_cp949_console(self):
         raw = io.BytesIO()

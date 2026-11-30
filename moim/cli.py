@@ -1,11 +1,12 @@
 """통합 실행 틀(최소판). 팀 공동 작업 "통합 실행" 담당이 완성한다.
 
 지금 하는 일: 명령 묶음(moim/commands/*.py)을 붙이고, 설정을 읽고, 자료를 읽어 실행한 뒤 바뀌었으면 저장한다.
-오류는 "오류: 이유" 한 줄로 안내하고 종료 코드 1 을 돌려준다(담당: 김정빈).
-더할 일: init(기본 설정 파일 만들기), 로그 남기기, 자료 파일이 깨졌을 때 복구 안내.
+오류는 "오류: 이유" 한 줄로 안내하고 종료 코드 1 을 돌려준다. init 은 기본 설정 파일을 만든다(담당: 김정빈).
+더할 일: 로그 남기기, 자료 파일이 깨졌을 때 복구 안내.
 """
 
 import argparse
+import os
 import sys
 
 from .commands import budget, categorize, expenses, members, report, settle, transfer_io
@@ -25,6 +26,7 @@ def build_parser():
     p = argparse.ArgumentParser(prog="moim", description="모임 회비·지출 정산 도구")
     p.add_argument("--config", default="config.json", help="설정 파일 경로")
     sub = p.add_subparsers(dest="group", required=True)
+    sub.add_parser("init", help="기본 설정 파일 만들기(--config 경로, 이미 있으면 덮어쓰지 않음)")
     for mod in COMMANDS:
         mod.add_parser(sub, period_args)
     return p
@@ -48,6 +50,9 @@ def main(argv=None, out=None, err=None):
     err = err or (lambda text: safe_print(text, sys.stderr))
     args = build_parser().parse_args(argv)
     try:
+        if args.group == "init":
+            init(args.config, out)
+            return 0
         cfg = cfgmod.load(args.config)
         store = Store(cfg["data"]).load()
         if run(args, cfg, store, out):
@@ -58,8 +63,23 @@ def main(argv=None, out=None, err=None):
     return 0
 
 
+def init(path, out):
+    """기본 설정 파일(config.DEFAULT)을 path 에 만든다. 폴더가 없으면 만들고, 파일이 이미 있으면 덮어쓰지 않는다.
+
+    자료 파일은 만들지 않는다(첫 명령을 실행할 때 생긴다). 정하지 않은 값(None)을 채우라고 안내한다.
+    """
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.exists(path):
+        os.makedirs(folder, exist_ok=True)
+    cfgmod.save_default(path)   # 이미 있으면 FileExistsError("이미 있습니다: 경로")
+    out(f"설정 파일을 만들었습니다: {path}")
+    out("월 예산(budget.monthly), 1인당 월 회비(dues.monthly), 총무(treasurer)를 채운 뒤 쓰십시오")
+
+
 def error_reason(exc):
     """예외를 사용자에게 보여 줄 한 줄 이유로 바꾼다."""
+    if isinstance(exc, FileExistsError):
+        return f"{exc} (덮어쓰지 않습니다)" if exc.filename is None else f"이미 있습니다: {exc.filename}"
     if isinstance(exc, FileNotFoundError):
         return f"파일이 없습니다: {exc.filename}"
     if isinstance(exc, PermissionError):
